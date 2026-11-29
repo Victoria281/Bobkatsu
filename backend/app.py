@@ -121,7 +121,8 @@ def health():
 
 @app.get('/api/data')
 def data(auth=Depends(admin)):
-    tables=repo.snapshot()
+    from .message_removal import visible_tables
+    tables=visible_tables(repo.snapshot())
     tables['Buyers']=importer.buyers()
     return {'tables': tables, 'jobs': repo.jobs(), 'demo': demo, 'statuses': STATES}
 
@@ -129,7 +130,8 @@ def data(auth=Depends(admin)):
 def list_endpoint(table):
     def endpoint(page: int = Query(default=1, ge=1), limit: int = Query(default=50, ge=1, le=500),
                  search: str = '', status: str | None = None, auth=Depends(admin)):
-        records = repo.snapshot()[table]
+        from .message_removal import visible_tables
+        records = visible_tables(repo.snapshot())[table]
         if search:
             import json
             records = [r for r in records if search.casefold() in json.dumps(r, ensure_ascii=False).casefold()]
@@ -141,7 +143,8 @@ def list_endpoint(table):
 
 def detail_endpoint(table):
     def endpoint(key: str, auth=Depends(admin)):
-        db = repo.snapshot()
+        from .message_removal import visible_tables
+        db = visible_tables(repo.snapshot())
         row = get(db, table, key)
         if table == 'Buyers':
             return {**row, 'bills': [b for b in db['Buyer_Bills'] if b['buyer_id'] == key],
@@ -370,6 +373,18 @@ def edit_event(key: str, body: Event, auth=Depends(admin)):
 
 class PackingMatch(Strict):
     master_bill_id: str
+
+
+@app.delete('/api/packing/{key}')
+def remove_packing_message(key: str,auth=Depends(admin)):
+    from .message_removal import dismiss_detection
+    return repo.mutate(lambda db:dismiss_detection(db,'Packing_Notifications',key))
+
+
+@app.delete('/api/buyer-bills/{key}')
+def remove_billing_message(key: str,auth=Depends(admin)):
+    from .message_removal import dismiss_detection
+    return repo.mutate(lambda db:dismiss_detection(db,'Buyer_Bills',key))
 
 
 class PackingReceipt(Strict):

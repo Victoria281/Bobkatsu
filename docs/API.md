@@ -80,5 +80,7 @@ There is no scheduling or live-listener endpoint. `/api/sync/config` always repo
 |Extract an existing buyer bill|POST `/api/sync/bills/{id}/extract` with `buyer_id` and optional original `spreadsheet_url`; reuses saved mappings or detects a clear BREAKDOWN layout|
 |Recover generic order names|POST `/api/bills/recover-names?buyer_id={id}`; uses unambiguous billing greetings and preserves custom names and old aliases|
 |Confirm selected packing collection|POST `/api/packing/{notification_id}/receive` with `item_ids` and `revisions`; atomically receives eligible quantities and marks the notification handled. Repeating the same handled selection is a no-op. Flagged/refunded/cancelled quantities stay unchanged.|
+|Remove false packing detection|DELETE `/api/packing/{notification_id}`; preserves receipt history and Telegram content, excludes the message on reimport|
+|Remove false billing detection|DELETE `/api/buyer-bills/{buyer_bill_id}`; excludes the source and its empty orders, preserves other buyers sharing a bill, rejects removal when purchased items exist|
 
 Job controls additionally accept `cancel`. Resume/retry require an explicit action; startup marks interrupted work but starts nothing. The live per-buyer all-message checkpoint is authoritative in Google Sheets Remote_Operations; date-range/recent jobs use independent cursors. Existing business records, images and fulfilment events are never reset by these endpoints.

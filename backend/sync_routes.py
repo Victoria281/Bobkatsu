@@ -219,6 +219,8 @@ def create_router(repository, importer, reader, admin):
     def refresh_sources(sources,buyer_id=None):
         result=[]
         for source in sources:
+            if source.get('dismissed'):
+                continue
             attempted=now()
             repository.mutate(lambda db:get(db,'Spreadsheet_Sources',source['id']).update(last_refresh_attempt_at=attempted,refresh_status='refreshing'))
             try:

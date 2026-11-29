@@ -25,7 +25,9 @@ def parse_message(text, links=()):
     urls = list(dict.fromkeys([*links, *re.findall(r'https?://[^\s<>]+', text)]))
     sheets = re.findall(r'docs\.google\.com/spreadsheets/d/([\w-]+)', ' '.join(urls))
     hashtags = re.findall(r'#[\w]+', text, flags=re.UNICODE)
-    if re.search(r'\b(pack(?:ing|ed)?|mass meetup)\b', text, re.I):
+    packing_notice=re.search(r'\b(?:packing (?:message|notification)|(?:will be|are|am) packing (?:the following|your|these)|(?:already|have|has) packed|items (?:are|were) packed|mass meetup)\b',text,re.I)
+    packing_list=re.search(r'^\s*(?:packing|packed)(?:\s+(?:list|update|notice))?\s*[:!]?\s*$',text,re.I|re.M) and ('\n' in text and (hashtags or len(text.splitlines())>2))
+    if packing_notice or packing_list:
         references = []
         for line in text.splitlines():
             line = line.strip(' \t•*-')
@@ -38,7 +40,8 @@ def parse_message(text, links=()):
             entries.append({'original_reference': reference, 'reference': explicit[1].strip() if explicit else reference,
                             'quantity': int(explicit[2] or explicit[3]) if explicit else None})
         return {'kind': 'packing', 'references': references, 'entries': entries, 'reported_packed': bool(re.search(r'\b(?:already packed|have packed|items (?:are|were) packed)\b', text, re.I)), 'links': urls}
-    if not (sheets or re.search(r'\b(total(?: payable)?|bill|payment|thank you.*(?:order|purchas))\b', text, re.I)):
+    billing_notice=re.search(r'\b(?:total(?: payable)?\s*[:=]?\s*(?:SGD|S\$|\$)?\s*\d|thank you.*(?:order|purchas)|(?:your|the) bill\b|please (?:access|check|view|pay).*(?:bill|payment))',text,re.I)
+    if not (sheets or billing_notice or billing_name(text)):
         if re.search(r'\b(refund|mailed|merchandise|shipping|order amendment)\b', text, re.I):
             return {'kind': 'review', 'reason': 'Merchandise message requires interpretation', 'links': urls}
         return {'kind': 'ignore'}

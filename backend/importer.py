@@ -12,7 +12,7 @@ from .store import retry
 
 
 def packing_candidates(db, buyer_id, reference):
-    own = {r['master_bill_id'] for r in db['Buyer_Bills'] if r['buyer_id'] == buyer_id}
+    own = {r['master_bill_id'] for r in db['Buyer_Bills'] if r['buyer_id'] == buyer_id and not r.get('dismissed')}
     target = normalize(reference)
     return [r['id'] for r in db['Master_Bills'] if r['id'] in own and target in
             {normalize(x) for x in [r['bill_name'], *r.get('hashtags', []), *r.get('aliases', [])]}]
@@ -26,6 +26,8 @@ def ingest(db, buyer_id, message_id, text, links=(), date=None, outgoing=True):
     fingerprint = hashlib.sha256(json.dumps([text, list(links)], ensure_ascii=False).encode()).hexdigest()
     old = next((r for r in db['Source_Messages'] if r['id'] == key), None)
     if old:
+        if old.get('ignored'):
+            return 'ignored'
         if old['fingerprint'] != fingerprint:
             review(db, 'Source message edited; existing records preserved', key, 'changed_source', {'text': text, 'links': list(links)}, old)
             return 'changed'
@@ -73,9 +75,15 @@ def ingest(db, buyer_id, message_id, text, links=(), date=None, outgoing=True):
                              hashtags=parsed['hashtags'], aliases=[], batch_identifier='default', source_references=[key])
             elif key not in master.get('source_references', []):
                 master.setdefault('source_references', []).append(key)
+            master.pop('dismissed',None)
+            for source_sheet in db['Spreadsheet_Sources']:
+                if sheet_id and source_sheet['spreadsheet_id']==sheet_id:
+                    source_sheet.pop('dismissed',None)
             # Same spreadsheet sent again to one buyer creates evidence, not duplicate order quantities.
             buyer_bill_id = stable('buyer_bill', buyer_id, master_id) if sheet_id else stable('buyer_bill', key)
             bb = next((b for b in db['Buyer_Bills'] if b['id'] == buyer_bill_id), None)
+            if bb and bb.get('dismissed'):
+                bb.update(dismissed=False,source_message_id=key)
             if not bb:
                 bb = add(db, 'Buyer_Bills', id=buyer_bill_id, buyer_id=buyer_id, master_bill_id=master_id, source_message_id=key,
                          billing_date=date or now(), stated_total=parsed['stated_total'], charges=parsed['charges'], currency='SGD', review_status='unreviewed')
@@ -152,6 +160,8 @@ class SpreadsheetReader:
         """Use saved mappings or detect an unambiguous BREAKDOWN for a manual import/sync."""
         from .sheet_mapping import detect_mapping
         source=get(self.repository.snapshot(),'Spreadsheet_Sources',source_id)
+        if source.get('dismissed'):
+            return []
         mappings=[m for m in source.get('batch_mappings',{'default':source.get('mapping_configuration')}).values() if m]
         try:
             if not mappings:
@@ -194,7 +204,7 @@ class SpreadsheetReader:
                         add(db, 'Master_Bills', id=master_id, bill_name=mapping.get('batch_name') or batch, source_type='sheets',
                             spreadsheet_id=source['spreadsheet_id'], spreadsheet_url=source['spreadsheet_url'], batch_identifier=batch,
                             aliases=[], hashtags=[], source_references=[source['id']])
-                    recipients = [b for b in db['Buyer_Bills'] if b['master_bill_id'] in {m['id'] for m in original}]
+                    recipients = [b for b in db['Buyer_Bills'] if not b.get('dismissed') and b['master_bill_id'] in {m['id'] for m in original}]
                     for bb in recipients:
                         key = stable('buyer_bill', bb['buyer_id'], master_id)
                         if not any(b['id'] == key for b in db['Buyer_Bills']):
@@ -203,7 +213,7 @@ class SpreadsheetReader:
                 own = [b for b in db['Master_Bills'] if b.get('spreadsheet_id') == source['spreadsheet_id'] and b.get('batch_identifier', 'default') == batch]
                 if preview and not own:
                     own = [b for b in db['Master_Bills'] if b.get('spreadsheet_id') == source['spreadsheet_id']]
-                for bb in [b for b in db['Buyer_Bills'] if b['master_bill_id'] in {m['id'] for m in own}]:
+                for bb in [b for b in db['Buyer_Bills'] if not b.get('dismissed') and b['master_bill_id'] in {m['id'] for m in own}]:
                     if buyer_ids is not None and bb['buyer_id'] not in buyer_ids:
                         continue
                     buyer = get(db, 'Buyers', bb['buyer_id'])

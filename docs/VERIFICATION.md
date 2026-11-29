@@ -2,9 +2,9 @@
 
 Local verification on 30 November 2026:
 
-- Pytest: **101 passed**. Includes billing greeting names, recovery of old names, preservation of custom names/aliases, atomic buyer-scoped packing collection, stale-selection checks, idempotency, protected allocations and later missing-item reports. Also covers automatic BREAKDOWN extraction, source provenance, preserved corrections, public CSV limits, discovery selection, manual sync and free-host recovery.
+- Pytest: **116 passed**. Adds false-detection exclusions, hidden list/detail/data reads, persistence on reimport, shared-bill protection, receipt/item preservation, authenticated deletion and casual-keyword rejection. Also covers billing names, atomic packing collection, stale selections, idempotency, missing-item reports, BREAKDOWN extraction, manual sync and free-host recovery.
 - Vitest: **4 passed** for reconciliation selectors and alias matching.
-- Playwright in installed Microsoft Edge: **6 passed**. Covers selecting a whole order from a packing message, receiving its items in Purchased items, collapsing it as handled, renaming the order and persisting handled state after reload. Also covers bill expansion, Jump to packing, reconciliation and manual import/selection. Each suite uses its own demo data directory. Layout inspected in `data/qa-packing-handled.png`.
+- Playwright in installed Microsoft Edge: **6 passed**. Checks desktop/mobile picker alignment and compact row heights, individual/partial/whole-order selection, receipt updates, persistent handled state, renaming, deletion after handling and retained receipts after reload. Also covers navigation, reconciliation and manual import. Layouts inspected in `data/qa-packing-picker-desktop.png` and `data/qa-packing-picker-mobile.png`.
 - TypeScript and Vite production build: passed.
 - npm audit: **0 reported vulnerabilities** at verification.
 

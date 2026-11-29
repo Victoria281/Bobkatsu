@@ -8,7 +8,7 @@ def recover_bill_names(db,buyer_id=None):
     own={b['master_bill_id'] for b in db['Buyer_Bills'] if not buyer_id or b['buyer_id']==buyer_id}
     changed=[]
     for bill in db['Master_Bills']:
-        if bill['id'] not in own or bill.get('name_manually_edited'):
+        if bill['id'] not in own or bill.get('name_manually_edited') or bill.get('dismissed'):
             continue
         old=bill['bill_name']
         if normalize(old)!='imported merchandise' and not old.startswith('#'):

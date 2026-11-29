@@ -4,6 +4,8 @@ from .domain import ELIGIBLE, get, now, transition
 
 def receive_packing(db,key,item_ids,revisions):
     packing=get(db,'Packing_Notifications',key)
+    if packing.get('dismissed'):
+        raise ValueError('This packing message was removed')
     selected=list(dict.fromkeys(item_ids))
     if not selected:
         raise ValueError('Select at least one purchased item')
