@@ -11,9 +11,9 @@ test('historical import and incremental sync run only on explicit action',async(
  await expect(page.getByRole('button',{name:'Sync all 0 imported buyers',exact:true})).toBeDisabled();
  await page.getByRole('button',{name:'Historical Import',exact:true}).click();
  await expect(page.getByRole('combobox',{name:'Historical batch size'})).toHaveValue('10');
- await page.getByRole('button',{name:'Select next 10 unimported buyers',exact:true}).click();
+ await page.getByRole('button',{name:'Select next 10 unimported chats',exact:true}).click();
  await expect(page.getByText('6 selected',{exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Import selected 6 buyers',exact:true}).click();
+ await page.getByRole('button',{name:'Import selected 6 chats',exact:true}).click();
  await page.getByRole('button',{name:'Import History',exact:true}).click();
  await expect(page.locator('.manual-job').first().locator('summary .badge')).toHaveText('Completed',{timeout:30000});
  await page.getByRole('button',{name:'Incremental Sync',exact:true}).click();
@@ -29,13 +29,26 @@ test('historical import and incremental sync run only on explicit action',async(
  expect(errors).toEqual([]);
 });
 
-test('discovery requires approval and remembers excluded conversations',async({page})=>{
+test('discovery selects chats for review without approval and respects deselection and exclusions',async({page})=>{
  await page.goto('/');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Telegram Import',exact:true}).click();
- await page.getByRole('button',{name:'New Buyers',exact:true}).click();
  await page.getByRole('button',{name:'Discover conversations',exact:true}).click();
  await expect(page.getByText('New buyer · sample',{exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Exclude',exact:true}).click();
+ await expect(page.getByText('1 selected',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Approve buyer',exact:true})).toHaveCount(0);
+ const checkbox=page.getByRole('checkbox',{name:'Select New buyer · sample',exact:true});
+ await expect(checkbox).toBeChecked();
+ await checkbox.uncheck();
+ await expect(page.getByText('0 selected',{exact:true})).toBeVisible();
+ await page.getByRole('textbox',{name:'Search import buyers'}).fill('newbuyer');
+ await expect(checkbox).not.toBeChecked();
+ await checkbox.check();
+ await page.getByRole('button',{name:'Exclude New buyer · sample',exact:true}).click();
+ await expect(page.getByText('New buyer · sample',{exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Discovered Chats',exact:true}).click();
+ await expect(page.getByText('Excluded',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Discover conversations',exact:true}).click();
+ await expect(page.getByText('New buyer · sample',{exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Discovered Chats',exact:true}).click();
  await expect(page.getByText('Excluded',{exact:true})).toBeVisible();
 });

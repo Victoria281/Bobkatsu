@@ -52,7 +52,7 @@ Sessions are signed, expire after eight hours, and are carried in an HttpOnly, S
 
 The app also initializes missing tabs on live startup. Existing unrelated tabs remain intact. Application-owned tabs use `id`, `revision`, `payload` columns; payload is JSON rather than a flattened editable table. See [schema and invariants](docs/SCHEMA.md). Imported strings are written as literal strings, preventing spreadsheet formulas from running. Avoid editing these tabs manually during operation.
 
-Share each **source billing spreadsheet** with the service account as **Viewer**. The account needs Editor only on the master database. The same API client reads source spreadsheets but never writes to them. A public browser link does not always grant the service account API access; check sharing explicitly. Inaccessible sources remain visible with retry and manual-entry options. No source content is silently discarded.
+Share private **source billing spreadsheets** with the service account as **Viewer**. The account needs Editor only on the master database. Source spreadsheets are read only. If the API cannot access an already public source, the app can read its public BREAKDOWN CSV instead. Do not make private buyer records public to enable import. Inaccessible sources remain visible with retry and manual-entry options.
 
 ## Telegram API credentials and first authentication
 
@@ -70,8 +70,8 @@ Telethon prompts for your phone, login code and 2FA password as required. These 
 
 **Sync is manual only. There is no hourly schedule, automatic startup catch-up, live message listener or automatic next historical batch.** The backend continues an explicitly started job if you close the browser; restarting the backend leaves interrupted work stopped until you resume it.
 
-1. Open **Telegram Import → New Buyers → Discover conversations**. Only private user metadata is discovered; no conversation history is scanned by this action. Approve real buyers or exclude personal contacts. Exclusions persist across rediscovery. Telegram ID is permanent identity; changed usernames retain the previous handle as an alias.
-2. Open **Historical Import**. The default is **10** buyers. Click **Select next 10 unimported buyers**, review the selection, then **Import selected**. You can choose 5/20/50/custom, search, select filtered buyers and exclude selections. Ordering is stable by Telegram ID. Failed/partial/imported/excluded buyers are skipped by Next Batch. Selection and criteria are persisted.
+1. Open **Telegram Import → Historical Import → Discover conversations**. All discovered private chats appear directly in the import table. Discovery fetches metadata only and automatically selects the first **10 eligible chats** (or the configured batch size) for review. It never starts extraction or creates buyer accounts for everyone. There is no separate approval step.
+2. Untick anyone you do not want in this batch, then click **Import selected N chats**. Only checked conversations become buyer accounts and receive imports. Use the row’s **Exclude** action to keep a personal contact out of all future batches; merely unticking skips the current batch. **Select next 10 unimported chats** prepares another selection when you choose. Batch sizes 5/20/50/custom, search and select-all are supported. Ordering is stable by Telegram ID; imported/partial/failed/excluded chats are skipped by Next Batch. Saved deselections are restored and are not automatically refilled by background polling. Excluded contacts can be inspected under **Discovered Chats**.
 3. Each historical job stops after its selected buyers. Click Select next batch and Import again when you want another batch. Importing 30 buyers leaves the others unimported.
 4. Open **Incremental Sync** and click **Sync all N imported buyers**, select imported buyers, or use **Sync Now** in a buyer profile or directory. The eligible count appears before starting. Sync only scans IDs after each buyer’s durable all-message checkpoint. Unimported/unapproved/excluded buyers are refused; it never silently starts their full history.
 5. Open **Import History** for progress, per-buyer checkpoints/counters, pause/resume/cancel/retry. One buyer failure allows other buyers to continue where safe. Retry skips completed buyers. A backend restart marks active jobs interrupted; you must manually resume. No Telegram authentication is performed in automated tests.
@@ -86,6 +86,16 @@ For existing installations, live startup adds `Remote_Operations`, `Write_Receip
 Configure unresolved spreadsheet mappings and review uncertain extraction records separately. Message scanning can complete while a spreadsheet still needs mapping or access; source errors are displayed and jobs report completed with errors. Real 200-buyer throughput and live integrations remain unverified.
 
 ## Spreadsheet mappings and verification
+
+Manual Telegram import/sync and spreadsheet refresh automatically recognize a clear **BREAKDOWN** table with **Username / Item / Qty / Price / Total** headers (common header aliases are supported). Only rows matching the selected buyer's exact username or saved aliases are imported. Blank usernames are not automatically carried down. Unclear layouts still require a mapping.
+
+For an existing bill with an empty item list, open **Buyers → buyer → Purchased items → bill → Extract spreadsheet items**. If the original hyperlink was missing, use **Import spreadsheet link** and paste its Google Sheets URL. Repeat extraction preserves manual corrections, allocations and receipt history. No hourly job is created.
+
+Purchased items is collapsible as a whole; each bill starts collapsed. Compact rows and a single totals strip reduce scrolling. **Jump to packing** collapses Purchased items and scrolls to Packing history. Buyer import settings remain available under **Buyer settings & import history**.
+
+Billing names such as **Caihong GO** and **Thai Book Fair** are read from the greeting between `Oshikatsu World -` and the heart decoration. Hashtags remain available for matching. For older generic/hashtag names, click **Use billing names** in Purchased items; unclear or conflicting greetings remain unchanged. **Edit order name** inside a bill (or **Rename** in the packing picker) saves a custom name and keeps the previous name as an alias. Future imports preserve custom names.
+
+Packing history shows a compact date row, the expandable original message, and **Resolve items**. Select whole buyer orders, or expand an order to select individual items, then click **Mark selected as received**. Eligible quantities become received in Purchased items; the message is recorded as handled and collapses. Imported packing text alone never receives items. Existing receipts and flagged/refunded/cancelled quantities remain intact. The receipt audit links to the packing message and its date. If a buyer later reports a missing item, open its details and move the affected received quantity to **Missing**; the discrepancy and earlier receipt remain traceable. Repeating a handled request never receives those quantities again.
 
 Open **Spreadsheet Sources → Configure / retry**. Inspect the actual fetched tabs. Choose a tab and header row, then map zero-based columns for username, item, variation, quantity, unit price and total. Leave optional price columns blank when absent. Quantities must be explicit positive integers; amounts remain unknown when absent. Use **Preview extraction** before **Save mapping & import**.
 
@@ -261,7 +271,7 @@ If the service-creation screen does not expose secret files before its first dep
 1. Wait for the deployment to report Live. The API initializes missing database tabs on live startup; no separate pre-deploy database command is required. Live import state is loaded from Google Sheets; no disk or pre-deploy migration command is needed.
 2. Open `https://YOUR-ACTUAL-SERVICE.onrender.com/api/health` and check that it reports `status: ok`, `mode: live` and `operational_storage: google_sheets`.
 3. Open the main URL and sign in with the password you selected, not `demo-admin`.
-4. Open **Telegram Import → Settings → Check Telegram connection**. It should report connected. Then explicitly discover conversations and approve **one known buyer** before your first small history import.
+4. Open **Telegram Import → Settings → Check Telegram connection**. It should report connected. Under Historical Import, discover conversations, then untick all but **one known buyer** before your first small history import. No separate approval is needed.
 5. Check their original message evidence, quantities and collection history. Configure a source mapping, then verify one source spreadsheet import before increasing batch size to 10.
 6. Test one manual incremental sync. If no messages are new, last successful sync should update and last new-message time should remain unchanged.
 7. When Cloudinary is configured, upload one small product photo and check its private preview.

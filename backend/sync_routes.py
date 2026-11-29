@@ -39,6 +39,18 @@ class Selection(Body):
     buyer_ids: list[str] = Field(default_factory=list, max_length=500)
     batch_size: int = Field(default=10, ge=1, le=200)
     search: str = Field(default='', max_length=300)
+    selection_version: int = Field(default=2,ge=2,le=2)
+
+
+class SelectedImport(Body):
+    selection_ids: list[str] = Field(min_length=1,max_length=500)
+    start: str | None = None
+    end: str | None = None
+
+
+class BillExtraction(Body):
+    buyer_id: str
+    spreadsheet_url: str | None = None
 
 
 def create_router(repository, importer, reader, admin):
@@ -64,13 +76,46 @@ def create_router(repository, importer, reader, admin):
     def batch(size: int = Query(default=10,ge=1,le=200),search: str=''):
         return importer.next_batch(size,search)
 
+    @router.get('/sync/import-queue')
+    def import_queue():
+        from .import_selection import queue
+        return queue(importer)
+
+    @router.post('/sync/import-selected')
+    def import_selected(body: SelectedImport):
+        from .import_selection import register_selected
+        from datetime import date
+        for value in (body.start,body.end):
+            if value:
+                date.fromisoformat(value)
+        if bool(body.start)!=bool(body.end) or body.start and body.start>body.end:
+            raise ValueError('Provide both dates in chronological order for a custom range')
+        with importer.guard:
+            if any(t.is_alive() for t in importer.threads.values()) or any(j['job_status'] in ('running','pending') for j in repository.jobs()):
+                raise ValueError('An import is already running')
+            kind='range' if body.start else 'historical'
+            ids=register_selected(importer,body.selection_ids,kind)
+            return importer.start(ids,job_type=kind,start=body.start,end=body.end)
+
+    @router.post('/sync/exclude-selected')
+    def exclude_selection(body: Selection):
+        from .import_selection import exclude_selected
+        exclude_selected(importer,body.buyer_ids)
+        return {'excluded':len(set(body.buyer_ids))}
+
     @router.get('/sync/selection')
     def selection():
-        return repository.operational('import_preferences','selection') or {'buyer_ids':[],'batch_size':configuration()['historical_batch_size'],'search':''}
+        saved=repository.operational('import_preferences','selection')
+        if saved is not None and saved.get('selection_version')==2:
+            return saved
+        size=(saved or {}).get('batch_size',configuration()['historical_batch_size'])
+        search=(saved or {}).get('search','')
+        return {'buyer_ids':[b['id'] for b in importer.next_batch(size,search)],'batch_size':size,'search':search,'selection_version':2}
 
     @router.post('/sync/selection')
     def save_selection(body: Selection):
-        known={b['id'] for b in repository.snapshot()['Buyers']}
+        from .import_selection import queue
+        known={b['id'] for b in queue(importer)}
         if any(key not in known for key in body.buyer_ids):
             raise ValueError('Unknown buyer in selection')
         return repository.operational('import_preferences','selection',{'id':'selection',**body.model_dump()})
@@ -113,15 +158,18 @@ def create_router(repository, importer, reader, admin):
         dialogs = await importer.discover()
         db=repository.snapshot()
         existing={b['telegram_user_id']:b for b in db['Buyers']}
+        previous={str(c['telegram_user_id']):c for c in repository.operational_all('contacts')}
+        updates=[]
         for dialog in dialogs:
             key=str(dialog['telegram_user_id'])
-            old=repository.operational('contacts',key) or {}
+            old=previous.get(key,{})
             buyer=existing.get(dialog['telegram_user_id'])
             contact={**old,**dialog,'id':key,'buyer_id':buyer['id'] if buyer else None,
                      'classification':old.get('classification','approved' if buyer else 'unreviewed'),
                      'discovered_at':old.get('discovered_at',now()),'last_discovered_at':now(),
-                     'reason':'Private conversation discovered; approve before importing'}
-            repository.operational('contacts',key,contact)
+                     'reason':'Private conversation discovered; select it in Historical Import to import'}
+            updates.append(('contacts',key,contact))
+        repository.operational_batch(updates)
         # Refresh identity without discarding historical handles, notes or verified records.
         changes=[(existing[d['telegram_user_id']],d) for d in dialogs if d['telegram_user_id'] in existing and (existing[d['telegram_user_id']].get('username')!=d['username'] or existing[d['telegram_user_id']].get('display_name')!=d['display_name'])]
         if changes:
@@ -183,15 +231,13 @@ def create_router(repository, importer, reader, admin):
                         row['last_data_change_at']=now()
                     row.update(content_hash=content_hash,last_successful_refresh_at=now(),refresh_status='fetched',cache_timestamp=now())
                 repository.mutate(checkpoint)
-                mappings=source.get('batch_mappings',{'default':source.get('mapping_configuration')})
-                for mapping in mappings.values():
-                    if mapping:
-                        reader.import_source(source['id'],mapping)
-                repository.mutate(lambda db:get(db,'Spreadsheet_Sources',source['id']).update(refresh_status='completed' if any(mappings.values()) else 'mapping_required'))
-                result.append({'source_id':source['id'],'status':'completed' if any(mappings.values()) else 'mapping_required'})
+                report=reader.extract_source(source['id'],buyer_ids={buyer_id} if buyer_id else None)
+                repository.mutate(lambda db:get(db,'Spreadsheet_Sources',source['id']).update(refresh_status='completed',error_summary=''))
+                result.append({'source_id':source['id'],'status':'completed','report':report})
             except Exception as exc:
                 repository.mutate(lambda db:get(db,'Spreadsheet_Sources',source['id']).update(refresh_status='failed',error_summary=type(exc).__name__))
-                result.append({'source_id':source['id'],'status':'failed'})
+                message=str(exc) if isinstance(exc,ValueError) else 'Spreadsheet extraction failed. Check source access and column mapping in Spreadsheet Sources.'
+                result.append({'source_id':source['id'],'status':'failed','error':message})
         def audit(db):
             refresh_id=uid()
             add(db,'Import_Logs',id=refresh_id,job_type='spreadsheet_refresh',trigger_type='manual',completed_at=now(),results=result)
@@ -216,5 +262,29 @@ def create_router(repository, importer, reader, admin):
         masters={bb['master_bill_id'] for bb in db['Buyer_Bills'] if bb['buyer_id']==key}
         sheets={m.get('spreadsheet_id') for m in db['Master_Bills'] if m['id'] in masters}
         return refresh_sources([s for s in db['Spreadsheet_Sources'] if s['spreadsheet_id'] in sheets],key)
+
+    @router.post('/sync/bills/{key}/extract')
+    def extract_bill(key: str,body: BillExtraction):
+        import re
+        db=repository.snapshot()
+        bill=get(db,'Master_Bills',key)
+        get(db,'Buyers',body.buyer_id)
+        if not any(bb['master_bill_id']==key and bb['buyer_id']==body.buyer_id for bb in db['Buyer_Bills']):
+            raise ValueError('This bill does not belong to the selected buyer')
+        supplied=body.spreadsheet_url or bill.get('spreadsheet_url','')
+        match=re.match(r'^https://docs\.google\.com/spreadsheets/d/([A-Za-z0-9_-]+)(?:/|$)',supplied)
+        spreadsheet_id=bill.get('spreadsheet_id') or (match[1] if match else None)
+        if not spreadsheet_id:
+            raise ValueError('No spreadsheet link is associated with this bill. Add the original Google Sheets URL.')
+        if body.spreadsheet_url and (not match or bill.get('spreadsheet_id') and match[1]!=bill['spreadsheet_id']):
+            raise ValueError('The URL must be a Google spreadsheet matching this bill’s original source')
+        def associate(db):
+            row=get(db,'Master_Bills',key)
+            row.update(spreadsheet_id=spreadsheet_id,spreadsheet_url=f'https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit',source_type='sheets')
+            source=next((s for s in db['Spreadsheet_Sources'] if s['spreadsheet_id']==spreadsheet_id),None)
+            return source or add(db,'Spreadsheet_Sources',spreadsheet_id=spreadsheet_id,spreadsheet_url=row['spreadsheet_url'],
+                spreadsheet_name=row['bill_name'],mapping_configuration={},access_status='pending',import_status='pending')
+        source=repository.mutate(associate)
+        return refresh_sources([source],body.buyer_id)
 
     return router

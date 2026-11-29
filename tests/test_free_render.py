@@ -323,3 +323,25 @@ def test_legacy_saved_chunk_reconciles_missing_remote_cursor_without_duplicate_i
     assert importer.state('101')['last_scanned_message_id']==1000
     assert repo.job(job['id'])['checkpoints']['101']==1000
     assert len(repo.snapshot()['Items'])==count
+
+
+def test_selected_discovered_chats_and_exclusions_persist_atomically_on_free_host(tmp_path):
+    from backend.import_selection import queue,register_selected,exclude_selected
+    cloud=MockSheets()
+    repo=CloudRepository(tmp_path/'first',cloud)
+    importer=TelegramImporter(repo,SpreadsheetReader(repo))
+    repo.operational_batch([('contacts',str(n),{'id':str(n),'telegram_user_id':n,'username':f'user{n}',
+        'display_name':f'User {n}','classification':'unreviewed'}) for n in range(1000,1012)])
+    before=len(cloud.db['Buyers'])
+    ids=register_selected(importer,['chat:1000','chat:1002'])
+    assert {'Buyers','Remote_Operations','Write_Receipts'}.issubset(cloud.commits[-1])
+    assert len(cloud.db['Buyers'])==before+2
+    assert len(ids)==2
+    exclude_selected(importer,['chat:1001'])
+    fresh=CloudRepository(tmp_path/'new-empty-instance',cloud)
+    restored=TelegramImporter(fresh,SpreadsheetReader(fresh))
+    rows={r['telegram_user_id']:r for r in queue(restored)}
+    assert rows[1000]['buyer_id'] in ids
+    assert rows[1001]['excluded_from_import']
+    assert rows[1003]['buyer_id'] is None
+    assert fresh.jobs()==[]

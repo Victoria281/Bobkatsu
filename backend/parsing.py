@@ -15,6 +15,12 @@ def money(value):
         return None
 
 
+def billing_name(text):
+    """The order name explicitly enclosed by the shop greeting and heart marker."""
+    match=re.search(r'Oshikatsu\s+World\s*[-–—]\s*([^\r\n]+?)\s*♡',text,re.I)
+    return match[1].strip() if match else None
+
+
 def parse_message(text, links=()):
     urls = list(dict.fromkeys([*links, *re.findall(r'https?://[^\s<>]+', text)]))
     sheets = re.findall(r'docs\.google\.com/spreadsheets/d/([\w-]+)', ' '.join(urls))
@@ -39,7 +45,8 @@ def parse_message(text, links=()):
     result = {'kind': 'billing', 'sheets': list(dict.fromkeys(sheets)), 'hashtags': hashtags, 'links': urls, 'items': [], 'charges': [], 'warnings': []}
     total = re.search(r'\btotal(?: payable)?\s*[:=]?\s*(?:SGD|S\$|\$)?\s*(\d+(?:\.\d{1,2})?)', text, re.I)
     result['stated_total'] = float(total[1]) if total else None
-    result['bill_name'] = hashtags[0] if hashtags else 'Imported merchandise'
+    greeting_name=billing_name(text)
+    result['bill_name'] = greeting_name or (hashtags[0] if hashtags else 'Imported merchandise')
     previous = ''
     amount = r'(\d+(?:\.\d{1,2})?)'
     for raw in text.splitlines():
@@ -79,7 +86,7 @@ def parse_message(text, links=()):
         previous = ''
     if not result['items'] and not sheets:
         result['warnings'].append('No complete item lines identified')
-    if result['items'] and not hashtags:
+    if result['items'] and not hashtags and not greeting_name:
         result['bill_name'] = result['items'][0]['item_name'] + (' & more' if len(result['items']) > 1 else '')
     calculated = sum(i['line_total'] for i in result['items']) + sum(c['amount'] or 0 for c in result['charges'])
     if result['items'] and result['stated_total'] is not None and abs(calculated - result['stated_total']) > .011:
@@ -110,6 +117,10 @@ def extract_rows(rows, mapping, handles):
         if not re.fullmatch(r'\d+', quantity_text) or int(quantity_text) < 1:
             unresolved.append({'row': index, 'reason': 'Missing or invalid quantity', 'values': row})
             continue
-        found.append({'item_name': name, 'variation': str(cell('variation')), 'ordered_quantity': int(quantity_text),
-                      'unit_price': money(cell('unit_price')), 'line_total': money(cell('total')), 'source_row_reference': index})
+        quantity=int(quantity_text)
+        unit_price,total=money(cell('unit_price')),money(cell('total'))
+        if unit_price is not None and total is not None and abs(quantity*unit_price-total)>.011:
+            unresolved.append({'row':index,'reason':'Quantity times unit price does not match the source total','values':row})
+        found.append({'item_name': name, 'variation': str(cell('variation')), 'ordered_quantity': quantity,
+                      'unit_price': unit_price, 'line_total': total, 'source_row_reference': index})
     return found, unresolved

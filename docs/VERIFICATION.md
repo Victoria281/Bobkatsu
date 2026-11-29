@@ -1,16 +1,16 @@
 # Verification record
 
-Local verification on 29 November 2026:
+Local verification on 30 November 2026:
 
-- Pytest: **73 passed**. Includes the original reconciliation coverage, manual batch/checkpoint tests, Render frontend/session helpers and 16 free-host persistence tests. New cases simulate a completely replaced filesystem, atomic message/checkpoint commits, rejected writes, lost commit responses, oversized jobs, corrupt chunks, old-journal isolation, entity-cache recovery, explicit SQLite migration and one-batch interrupted-job recovery. A mocked Sheets row adapter verifies chunk encoding/decoding without real credentials.
+- Pytest: **101 passed**. Includes billing greeting names, recovery of old names, preservation of custom names/aliases, atomic buyer-scoped packing collection, stale-selection checks, idempotency, protected allocations and later missing-item reports. Also covers automatic BREAKDOWN extraction, source provenance, preserved corrections, public CSV limits, discovery selection, manual sync and free-host recovery.
 - Vitest: **4 passed** for reconciliation selectors and alias matching.
-- Playwright in installed Microsoft Edge: **5 passed**. Covers the existing reconciliation flows plus explicit historical batch start, imported-buyers-only incremental sync, manual-only settings and persistent contact exclusions. Each suite uses its own demo data directory.
+- Playwright in installed Microsoft Edge: **6 passed**. Covers selecting a whole order from a packing message, receiving its items in Purchased items, collapsing it as handled, renaming the order and persisting handled state after reload. Also covers bill expansion, Jump to packing, reconciliation and manual import/selection. Each suite uses its own demo data directory. Layout inspected in `data/qa-packing-handled.png`.
 - TypeScript and Vite production build: passed.
 - npm audit: **0 reported vulnerabilities** at verification.
 
 Pytest emits one dependency deprecation warning: Starlette plans to replace its httpx TestClient integration. No failing assertion is suppressed.
 
-No live Telegram account, Google service account, source spreadsheet or Cloudinary account was accessed. The sample SVG is an explicitly labelled product illustration. No load/quota benchmark against Google Sheets or Telegram was performed. Docker/AWS deployment files were prepared but not deployed or container-tested.
+The user-provided public source spreadsheet was read without credentials through its BREAKDOWN CSV endpoint. The production parser matched only the confirmed test handle @Vic12424123: rows 53–55, three item rows, 35 units, SGD 70, no extraction issues. No live business database was changed. No live Telegram account, Google service account or Cloudinary account was accessed. The sample SVG is a labelled illustration. No load/quota benchmark was performed; deployment files were not deployed or container-tested.
 
 Free Render uses remote operational state in Google Sheets and a private session seed in Render secrets. Free-host suspension can interrupt a job; reopening the site marks it interrupted and requires manual Resume. API quotas, free compute limits and real Render deployment behavior still need live validation. No keep-alive service or automatic scan has been added.
 

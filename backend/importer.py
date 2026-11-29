@@ -29,6 +29,8 @@ def ingest(db, buyer_id, message_id, text, links=(), date=None, outgoing=True):
         if old['fingerprint'] != fingerprint:
             review(db, 'Source message edited; existing records preserved', key, 'changed_source', {'text': text, 'links': list(links)}, old)
             return 'changed'
+        from .bill_names import recover_bill_names
+        recover_bill_names(db,buyer_id)
         return 'duplicate'
     parsed = parse_message(text, links)
     if parsed['kind'] == 'ignore':
@@ -83,7 +85,9 @@ def ingest(db, buyer_id, message_id, text, links=(), date=None, outgoing=True):
             if sheet_id and not any(s['spreadsheet_id'] == sheet_id for s in db['Spreadsheet_Sources']):
                 source_sheet = add(db, 'Spreadsheet_Sources', spreadsheet_id=sheet_id, spreadsheet_url=master['spreadsheet_url'], spreadsheet_name=master['bill_name'],
                                    mapping_configuration={}, access_status='pending', import_status='pending')
-                review(db, 'Spreadsheet requires access and a verified mapping', source_sheet['id'], 'spreadsheet')
+                review(db, 'Spreadsheet items await extraction; unclear layouts require a mapping', source_sheet['id'], 'spreadsheet')
+    from .bill_names import recover_bill_names
+    recover_bill_names(db,buyer_id)
     buyer['last_synced_at'] = now()
     return 'imported'
 
@@ -129,13 +133,46 @@ class SpreadsheetReader:
                                          ['@qye1dhds', 'Acrylic stand', 'Earth', 2, 12, 24],
                                          ['@moonlit.j', 'Photocard set', 'Exclusive', 3, 5, 15]]}
             else:
-                service = self.service
-                meta = retry(lambda: service.get(spreadsheetId=spreadsheet_id).execute())
-                names = [s['properties']['title'] for s in meta['sheets']]
-                values = retry(lambda: service.values().batchGet(spreadsheetId=spreadsheet_id, ranges=["'" + n.replace("'", "''") + "'" for n in names]).execute())
-                result = {name: value.get('values', []) for name, value in zip(names, values['valueRanges'])}
+                try:
+                    service = self.service
+                    meta = retry(lambda: service.get(spreadsheetId=spreadsheet_id).execute())
+                    names = [s['properties']['title'] for s in meta['sheets']]
+                    values = retry(lambda: service.values().batchGet(spreadsheetId=spreadsheet_id, ranges=["'" + n.replace("'", "''") + "'" for n in names]).execute())
+                    result = {name: value.get('values', []) for name, value in zip(names, values['valueRanges'])}
+                except Exception as exc:
+                    status=getattr(getattr(exc,'resp',None),'status',None)
+                    if status not in (401,403,404) and not isinstance(exc,(FileNotFoundError,KeyError)):
+                        raise
+                    from .public_sheets import read_public_breakdown
+                    result=read_public_breakdown(spreadsheet_id)
             self.cache[spreadsheet_id] = (time.monotonic(), result)
             return result
+
+    def extract_source(self,source_id,buyer_ids=None):
+        """Use saved mappings or detect an unambiguous BREAKDOWN for a manual import/sync."""
+        from .sheet_mapping import detect_mapping
+        source=get(self.repository.snapshot(),'Spreadsheet_Sources',source_id)
+        mappings=[m for m in source.get('batch_mappings',{'default':source.get('mapping_configuration')}).values() if m]
+        try:
+            if not mappings:
+                mappings=[detect_mapping(self.read(source['spreadsheet_id']))]
+            reports=[]
+            for mapping in mappings:
+                reports.extend(self.import_source(source_id,mapping,buyer_ids=buyer_ids))
+            def resolved(db):
+                for entry in db['Review_Queue']:
+                    if entry.get('source_id')==source_id and entry.get('kind')=='spreadsheet' and entry.get('status')=='open':
+                        entry.update(status='resolved',resolved_at=now())
+            self.repository.mutate(resolved)
+            return reports
+        except Exception as exc:
+            def failed(db):
+                row=get(db,'Spreadsheet_Sources',source_id)
+                message=str(exc) if isinstance(exc,ValueError) else 'Spreadsheet extraction failed. Check source access and column mapping.'
+                row.update(import_status='failed',error_message=message)
+                review(db,message,source_id,'spreadsheet')
+            self.repository.mutate(failed)
+            raise
 
     def import_source(self, source_id, mapping, preview=False, buyer_ids=None):
         source = get(self.repository.snapshot(), 'Spreadsheet_Sources', source_id)
@@ -234,7 +271,7 @@ class TelegramImporter(ManualJobs):
     def __init__(self, repository, reader):
         self.repository, self.reader = repository, reader
         self.threads = {}
-        self.guard = threading.Lock()
+        self.guard = threading.RLock()
 
     def client(self):
         from telethon import TelegramClient

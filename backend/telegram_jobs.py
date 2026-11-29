@@ -50,11 +50,12 @@ class ManualJobs:
     def next_batch(self, size=10, search=''):
         if type(size) is not int or not 1 <= size <= 200:
             raise ValueError('Batch size must be between 1 and 200')
-        candidates = [b for b in self.buyers() if b['historical_import_status'] == 'not_imported'
-                      and b['approval_status'] == 'approved' and not b['excluded_from_import']
+        from .import_selection import queue
+        candidates = [b for b in queue(self) if b['historical_import_status'] == 'not_imported'
+                      and not b['excluded_from_import']
                       and search.casefold() in (b.get('display_name', '')+' '+b.get('username', '')).casefold()]
         result = sorted(candidates, key=lambda b: int(b['telegram_user_id']))[:size]
-        self.repository.operational('import_preferences', 'selection', {'id': 'selection', 'batch_size': size, 'search': search, 'buyer_ids': [b['id'] for b in result]})
+        self.repository.operational('import_preferences', 'selection', {'id': 'selection', 'selection_version':2, 'batch_size': size, 'search': search, 'buyer_ids': [b['id'] for b in result]})
         return result
 
     def set_buyer(self, key, approval_status='approved', excluded_from_import=False, exclusion_reason=''):
@@ -398,12 +399,10 @@ class ManualJobs:
                     for source in db['Spreadsheet_Sources']:
                         if source['spreadsheet_id'] not in sheet_ids:
                             continue
-                        for mapping in source.get('batch_mappings',{'default':source.get('mapping_configuration')}).values():
-                            if mapping:
-                                try:
-                                    self.reader.import_source(source['id'],mapping,buyer_ids={buyer_id})
-                                except Exception as exc:
-                                    source_errors.append(type(exc).__name__)
+                        try:
+                            self.reader.extract_source(source['id'],buyer_ids={buyer_id})
+                        except Exception as exc:
+                            source_errors.append(type(exc).__name__)
                     after=self.repository.snapshot()
                     progress['items_created']=progress.get('items_created',0)+len(after['Items'])-counts_before['Items']
                     progress['unresolved_records']=progress.get('unresolved_records',0)+len(after['Review_Queue'])-counts_before['Review_Queue']

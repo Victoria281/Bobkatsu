@@ -10,3 +10,5 @@ User override: all discovery, history imports, incremental syncs, edit rescans a
 6. Replace the import screen with historical/sync/discovery/history/settings tabs and add buyer settings/history panels. Test mocked messages, recovery, manual-only behavior and existing reconciliation invariants.
 
 Free Render update: live jobs, checkpoints, contact classifications and preferences now reside in chunked Google Sheets Remote_Operations records. Message batches and cursor advancement are atomic. Local SQLite is a demo adapter only. The session is restored from the Render secret after a cold reset. No persistent disk or scheduled scan is needed.
+
+Simplified selection update: discovery places all private chats directly in Historical Import and prepares the first ten eligible chats for review. Only the explicit Import selected action creates buyer records and starts scans. Unticking does not refill the selection; permanent exclusions survive rediscovery. The separate approval button is removed from the UI. Discovery metadata is saved in one batch for free-host performance.

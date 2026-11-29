@@ -63,6 +63,9 @@ There is no scheduling or live-listener endpoint. `/api/sync/config` always repo
 |Read buyer import state|GET `/api/sync/buyers`, GET `/api/sync/buyers/{id}`|
 |Persist approval/exclusion|PATCH `/api/sync/buyers/{id}`|
 |Preview stable next history batch|GET `/api/sync/next-batch?size=10&search=`|
+|List existing buyers and discovered chats together|GET `/api/sync/import-queue`|
+|Register and import only checked conversations|POST `/api/sync/import-selected` (`selection_ids`, optional `start`/`end`)|
+|Permanently exclude checked conversations|POST `/api/sync/exclude-selected` (`buyer_ids` containing queue IDs)|
 |Restore/save selection criteria|GET/POST `/api/sync/selection`|
 |Start historical/range/reimport|POST `/api/imports` with `job_type`; reimport requires `confirmed:true`|
 |Manual incremental selected/all imported|POST `/api/sync` with `buyer_ids` or `all_imported:true`|
@@ -74,5 +77,8 @@ There is no scheduling or live-listener endpoint. `/api/sync/config` always repo
 |Approve/exclude/potential/unreviewed|POST `/api/telegram/contacts/{telegram_id}` with `action`|
 |Explicit Telegram session status check|POST `/api/telegram/connection`|
 |Refresh all/source/buyer spreadsheets|POST `/api/sync/sources/refresh`, `/api/sync/sources/{id}/refresh`, `/api/sync/buyers/{id}/sources`|
+|Extract an existing buyer bill|POST `/api/sync/bills/{id}/extract` with `buyer_id` and optional original `spreadsheet_url`; reuses saved mappings or detects a clear BREAKDOWN layout|
+|Recover generic order names|POST `/api/bills/recover-names?buyer_id={id}`; uses unambiguous billing greetings and preserves custom names and old aliases|
+|Confirm selected packing collection|POST `/api/packing/{notification_id}/receive` with `item_ids` and `revisions`; atomically receives eligible quantities and marks the notification handled. Repeating the same handled selection is a no-op. Flagged/refunded/cancelled quantities stay unchanged.|
 
 Job controls additionally accept `cancel`. Resume/retry require an explicit action; startup marks interrupted work but starts nothing. The live per-buyer all-message checkpoint is authoritative in Google Sheets Remote_Operations; date-range/recent jobs use independent cursors. Existing business records, images and fulfilment events are never reset by these endpoints.

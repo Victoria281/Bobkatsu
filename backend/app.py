@@ -312,7 +312,21 @@ def create_bill(body: Bill, auth=Depends(admin)):
 
 @app.patch('/api/bills/{key}')
 def edit_bill(key: str, body: Bill, auth=Depends(admin)):
-    return repo.mutate(lambda db: get(db, 'Master_Bills', key).update(**body.model_dump()))
+    def operation(db):
+        bill=get(db,'Master_Bills',key)
+        values=body.model_dump()
+        aliases=values['aliases']
+        if bill['bill_name']!=body.bill_name and bill['bill_name'] not in aliases:
+            aliases.append(bill['bill_name'])
+        bill.update(**values,name_manually_edited=True,revision=bill['revision']+1)
+        return bill
+    return repo.mutate(operation)
+
+
+@app.post('/api/bills/recover-names')
+def recover_names(buyer_id: str | None = None, auth=Depends(admin)):
+    from .bill_names import recover_bill_names
+    return {'updated_bill_ids':repo.mutate(lambda db:recover_bill_names(db,buyer_id))}
 
 
 class Regroup(Strict):
@@ -356,6 +370,17 @@ def edit_event(key: str, body: Event, auth=Depends(admin)):
 
 class PackingMatch(Strict):
     master_bill_id: str
+
+
+class PackingReceipt(Strict):
+    item_ids: list[str] = Field(min_length=1,max_length=500)
+    revisions: dict[str,int]
+
+
+@app.post('/api/packing/{key}/receive')
+def confirm_packing_receipt(key: str,body: PackingReceipt,auth=Depends(admin)):
+    from .packing import receive_packing
+    return repo.mutate(lambda db:receive_packing(db,key,body.item_ids,body.revisions))
 
 
 @app.post('/api/packing/{key}/resolve')
