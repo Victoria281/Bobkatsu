@@ -1,0 +1,189 @@
+"""Business repository: Google Sheets in live mode; explicit fixture adapter in demo."""
+import copy
+import json
+import os
+import random
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import portalocker
+
+TABLES = ['Buyers', 'Buyer_Aliases', 'Master_Bills', 'Buyer_Bills', 'Products', 'Items',
+          'Quantity_Allocations', 'Packing_Notifications', 'Packing_Links', 'Collection_Events',
+          'Status_History', 'Discrepancies', 'Refunds', 'Mailing', 'Mailing_Items', 'Images',
+          'Image_Links', 'Source_Messages', 'Spreadsheet_Sources', 'Import_Logs', 'Settings', 'Review_Queue', 'Buyer_Import_History']
+
+
+def empty():
+    return {table: [] for table in TABLES}
+
+
+def retry(call):
+    for attempt in range(6):
+        try:
+            return call()
+        except Exception as exc:
+            status = getattr(getattr(exc, 'resp', None), 'status', None)
+            if status not in (429, 500, 502, 503, 504) or attempt == 5:
+                raise
+            time.sleep(min(30, 2 ** attempt) + random.random())
+
+
+class Repository:
+    def __init__(self, directory=None, demo=None):
+        self.directory = Path(directory or os.getenv('DATA_DIR', './data'))
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.demo = os.getenv('APP_MODE', 'demo') == 'demo' if demo is None else demo
+        self.lock = threading.RLock()
+        self.cache = None
+        self.cached_at = 0
+        self.sheet_id = os.getenv('GOOGLE_SHEET_ID')
+        self._service = None
+        with self.connection() as conn:
+            conn.execute('CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, snapshot TEXT, done INTEGER DEFAULT 0)')
+            conn.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, payload TEXT)')
+            conn.execute('CREATE TABLE IF NOT EXISTS buyer_sync (id TEXT PRIMARY KEY, payload TEXT)')
+            conn.execute('CREATE TABLE IF NOT EXISTS contacts (id TEXT PRIMARY KEY, payload TEXT)')
+            conn.execute('CREATE TABLE IF NOT EXISTS import_preferences (id TEXT PRIMARY KEY, payload TEXT)')
+        if self.demo and not (self.directory / 'demo.json').exists():
+            from .fixtures import seed
+            self._write(seed())
+
+    @contextmanager
+    def connection(self):
+        conn = sqlite3.connect(self.directory / 'operations.sqlite', timeout=30)
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+    @property
+    def service(self):
+        if self._service is None:
+            from google.oauth2.service_account import Credentials
+            from googleapiclient.discovery import build
+            credentials = Credentials.from_service_account_file(
+                os.environ['GOOGLE_SERVICE_ACCOUNT_JSON_PATH'],
+                scopes=['https://www.googleapis.com/auth/spreadsheets'])
+            self._service = build('sheets', 'v4', credentials=credentials, cache_discovery=False).spreadsheets()
+        return self._service
+
+    def initialize(self):
+        if self.demo:
+            return
+        meta = retry(lambda: self.service.get(spreadsheetId=self.sheet_id).execute())
+        existing = {s['properties']['title'] for s in meta['sheets']}
+        requests = [{'addSheet': {'properties': {'title': t}}} for t in TABLES if t not in existing]
+        if requests:
+            retry(lambda: self.service.batchUpdate(spreadsheetId=self.sheet_id, body={'requests': requests}).execute())
+
+    def _read(self):
+        if self.demo:
+            return {**empty(), **json.loads((self.directory / 'demo.json').read_text(encoding='utf-8'))}
+        result = retry(lambda: self.service.values().batchGet(
+            spreadsheetId=self.sheet_id, ranges=[f"'{t}'!A2:C" for t in TABLES]).execute())
+        db = empty()
+        for table, value_range in zip(TABLES, result.get('valueRanges', [])):
+            for row in value_range.get('values', []):
+                if len(row) >= 3:
+                    payload = json.loads(row[2])
+                    payload['id'], payload['revision'] = str(row[0]), int(row[1])
+                    db[table].append(payload)
+        return db
+
+    def _write(self, db):
+        if self.demo:
+            path = self.directory / 'demo.json'
+            temp = path.with_suffix('.tmp')
+            temp.write_text(json.dumps(db, ensure_ascii=False), encoding='utf-8')
+            temp.replace(path)
+            return
+        meta = retry(lambda: self.service.get(spreadsheetId=self.sheet_id, fields='sheets.properties').execute())
+        ids = {s['properties']['title']: s['properties'] for s in meta['sheets']}
+        requests = []
+        for table in TABLES:
+            rows = [['id', 'revision', 'payload']] + [[r['id'], str(r.get('revision', 1)), json.dumps(r, ensure_ascii=False)] for r in db[table]]
+            if any(len(str(cell)) > 49000 for row in rows for cell in row):
+                raise ValueError('Record exceeds Sheets cell size limit; split the source before importing.')
+            props = ids[table]
+            if props['gridProperties']['rowCount'] < len(rows):
+                requests.append({'appendDimension': {'sheetId': props['sheetId'], 'dimension': 'ROWS', 'length': len(rows) - props['gridProperties']['rowCount']}})
+            requests.append({'updateCells': {
+                'range': {'sheetId': props['sheetId'], 'startRowIndex': 0, 'startColumnIndex': 0, 'endColumnIndex': 3},
+                'rows': [{'values': [{'userEnteredValue': {'stringValue': str(c)}} for c in row]} for row in rows],
+                'fields': 'userEnteredValue'}})
+        retry(lambda: self.service.batchUpdate(spreadsheetId=self.sheet_id, body={'requests': requests}).execute())
+
+    def _recover(self):
+        with self.connection() as conn:
+            pending = conn.execute('SELECT id, snapshot FROM journal WHERE done=0 ORDER BY id').fetchall()
+        for key, snapshot in pending:
+            self._write(json.loads(snapshot))
+            with self.connection() as conn:
+                conn.execute('UPDATE journal SET done=1 WHERE id=?', (key,))
+                conn.execute('DELETE FROM journal WHERE done=1')
+            self.cache = None
+
+    def snapshot(self):
+        with self.lock, portalocker.Lock(str(self.directory / 'writer.lock'), timeout=60):
+            self._recover()
+            if self.cache is None or time.monotonic() - self.cached_at > 30:
+                self.cache, self.cached_at = self._read(), time.monotonic()
+            return copy.deepcopy(self.cache)
+
+    def mutate(self, operation):
+        with self.lock, portalocker.Lock(str(self.directory / 'writer.lock'), timeout=60):
+            self._recover()
+            db = self._read()
+            result = operation(db)
+            with self.connection() as conn:
+                key = conn.execute('INSERT INTO journal(snapshot) VALUES (?)', (json.dumps(db),)).lastrowid
+            self._write(db)
+            with self.connection() as conn:
+                conn.execute('UPDATE journal SET done=1 WHERE id=?', (key,))
+                conn.execute('DELETE FROM journal WHERE done=1')
+            self.cache, self.cached_at = copy.deepcopy(db), time.monotonic()
+            return copy.deepcopy(result)
+
+    def job(self, key, value=None):
+        with self.connection() as conn:
+            if value is not None:
+                conn.execute('INSERT OR REPLACE INTO jobs VALUES (?, ?)', (key, json.dumps(value)))
+                return value
+            row = conn.execute('SELECT payload FROM jobs WHERE id=?', (key,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def jobs(self):
+        with self.connection() as conn:
+            return [json.loads(row[0]) for row in conn.execute('SELECT payload FROM jobs ORDER BY rowid DESC')]
+
+    def operational(self, table, key, value=None):
+        if table not in ('buyer_sync', 'contacts', 'import_preferences'):
+            raise ValueError('Invalid operational table')
+        with self.connection() as conn:
+            if value is not None:
+                conn.execute(f'INSERT OR REPLACE INTO {table} VALUES (?, ?)', (str(key), json.dumps(value)))
+                return value
+            row = conn.execute(f'SELECT payload FROM {table} WHERE id=?', (str(key),)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def operational_all(self, table):
+        if table not in ('buyer_sync', 'contacts', 'import_preferences'):
+            raise ValueError('Invalid operational table')
+        with self.connection() as conn:
+            return [json.loads(row[0]) for row in conn.execute(f'SELECT payload FROM {table}')]
+
+    def update_job(self, key, change):
+        with self.connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute('SELECT payload FROM jobs WHERE id=?', (key,)).fetchone()
+            if not row:
+                raise ValueError('Unknown import job')
+            job = json.loads(row[0])
+            change(job)
+            conn.execute('UPDATE jobs SET payload=? WHERE id=?', (json.dumps(job), key))
+            return job

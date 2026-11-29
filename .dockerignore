@@ -1,0 +1,14 @@
+.venv
+node_modules
+.env
+secrets
+data
+dist
+.git
+__pycache__
+*.session*
+*.sqlite*
+google-service-account.json
+telegram-session.txt
+test-results
+playwright-report

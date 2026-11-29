@@ -1,0 +1,4 @@
+import {defineConfig} from '@playwright/test';
+const python=process.platform==='win32'?'.venv\\Scripts\\python.exe':'.venv/bin/python';
+const testData='./data/e2e-'+Date.now();
+export default defineConfig({testDir:'./e2e',workers:1,use:{baseURL:'http://localhost:5174',headless:true,launchOptions:{executablePath:process.env.PLAYWRIGHT_BROWSER_PATH||(process.platform==='win32'?'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe':undefined)}},webServer:[{command:`${python} -m uvicorn backend.app:app --host 127.0.0.1 --port 8001`,url:'http://127.0.0.1:8001/api/health',env:{APP_MODE:'demo',DATA_DIR:testData,FRONTEND_URL:'http://localhost:5174'},reuseExistingServer:false},{command:'npm run dev -- --port 5174 --strictPort',url:'http://localhost:5174',env:{VITE_API_TARGET:'http://127.0.0.1:8001'},reuseExistingServer:false}]});

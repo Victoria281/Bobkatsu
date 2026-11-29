@@ -1,0 +1,78 @@
+# API workflow reference
+
+All business endpoints require the signed session cookie. Obtain `csrf` from `/api/auth/login` or `/api/auth/session` and send `X-CSRF-Token` on mutations. The browser sends cookies with same-origin requests. Swagger schemas at `/docs` describe bodies; do not paste production credentials into public clients.
+
+The initial UI uses `/api/data`, a cached complete snapshot. All records are shared between buyer and bill projections; there are no separate copies of an item per view.
+
+Paginated GET lists and GET detail endpoints are also available for `/api/buyers`, `/api/bills`, `/api/items`, `/api/packing`, `/api/events`, `/api/discrepancies`, `/api/refunds`, `/api/mailing`, `/api/review`, `/api/sources` and `/api/media`. Lists accept `page`, `limit`, `search` and optional `status`. Buyer, bill, item, packing and collection detail responses include their associated records. GET `/api/imports` and `/api/imports/{id}` expose durable job progress and buyer statuses.
+
+|Action|Endpoint|
+|---|---|
+|Login/session/logout|POST `/api/auth/login`, GET `/api/auth/session`, POST `/api/auth/logout`|
+|Read business snapshot, operational jobs|GET `/api/data`|
+|Export all business tabs|GET `/api/export`|
+|Update buyer/aliases/verification|PATCH `/api/buyers/{id}`|
+|Create/update master bill|POST `/api/bills`, PATCH `/api/bills/{id}`|
+|Merge, split or move buyer orders|POST `/api/bills/regroup` (destination + buyer_bill_ids)|
+|Create/correct item|POST `/api/items`, PATCH `/api/items/{id}` (optimistic revision)|
+|Receive, pack, reopen or reallocate items|POST `/api/items/allocate` (atomic bulk)|
+|Undo a compatible allocation|POST `/api/history/{id}/undo`|
+|Undo a compatible bulk update atomically|POST `/api/history/undo` (`history_ids`)|
+|Create/edit/archive collection event|POST `/api/events`, PATCH `/api/events/{id}`|
+|Resolve packing reference|POST `/api/packing/{link_id}/resolve`|
+|Create/edit financial refund|POST `/api/refunds`, PATCH `/api/refunds/{id}`|
+|Investigate/resolve missing report|PATCH `/api/discrepancies/{id}`|
+|Create mailed batch from waiting quantities|POST `/api/mailing`|
+|Confirm/reject review or accept changed item proposal|POST `/api/review/{id}`|
+|Discover private Telegram dialogs|GET `/api/telegram/dialogs`|
+|Explicitly register buyer dialogs|POST `/api/telegram/buyers`|
+|Start extraction|POST `/api/imports`|
+|Pause/resume/retry|POST `/api/imports/{id}/{action}`|
+|Fetch spreadsheet tabs|GET `/api/sources/{id}/tabs`|
+|Preview/import mapped source|POST `/api/sources/{id}/preview`, POST `/api/sources/{id}/import`|
+|Save reusable mapping template|POST `/api/mapping-templates`|
+|Sign authenticated media upload|POST `/api/media/sign`|
+|Verify/register uploaded asset|POST `/api/media/register`|
+|Associate/unlink asset|POST `/api/media/link`, DELETE `/api/media/links/{id}`|
+|Get expiring private download|GET `/api/media/{id}/url`|
+|Delete unused asset|DELETE `/api/media/{id}`|
+
+Allocation body example:
+
+```json
+{
+  "item_ids": ["stable-item-id"],
+  "to_status": "missing",
+  "from_status": "received",
+  "quantity": 1,
+  "collection_event_id": null,
+  "notes": "Buyer reported one photocard missing after collection",
+  "revisions": {"stable-item-id": 3}
+}
+```
+
+Omit `from_status` and `quantity` to receive all eligible remaining quantity. Supplying an explicit source state is required to reopen protected quantities. The UI sends revisions for concurrency protection.
+
+## Manual Telegram workflows
+
+There is no scheduling or live-listener endpoint. `/api/sync/config` always reports `manual_only`, automatic sync disabled and no next scheduled run. Attempting to set an automatic-sync flag is rejected by the input schema.
+
+|Action|Endpoint|
+|---|---|
+|Read/save manual batch/chunk/reconciliation settings|GET/POST `/api/sync/config`|
+|Read buyer import state|GET `/api/sync/buyers`, GET `/api/sync/buyers/{id}`|
+|Persist approval/exclusion|PATCH `/api/sync/buyers/{id}`|
+|Preview stable next history batch|GET `/api/sync/next-batch?size=10&search=`|
+|Restore/save selection criteria|GET/POST `/api/sync/selection`|
+|Start historical/range/reimport|POST `/api/imports` with `job_type`; reimport requires `confirmed:true`|
+|Manual incremental selected/all imported|POST `/api/sync` with `buyer_ids` or `all_imported:true`|
+|Manual per-buyer incremental sync|POST `/api/sync/buyers/{id}`|
+|Explicit recent edit reconciliation|POST `/api/sync/buyers/{id}/recent`|
+|Buyer import history|GET `/api/sync/buyers/{id}/history`|
+|Discover private dialog metadata|POST `/api/telegram/discover`|
+|Read staged contact classifications|GET `/api/telegram/contacts`|
+|Approve/exclude/potential/unreviewed|POST `/api/telegram/contacts/{telegram_id}` with `action`|
+|Explicit Telegram session status check|POST `/api/telegram/connection`|
+|Refresh all/source/buyer spreadsheets|POST `/api/sync/sources/refresh`, `/api/sync/sources/{id}/refresh`, `/api/sync/buyers/{id}/sources`|
+
+Job controls additionally accept `cancel`. Resume/retry require an explicit action; startup marks interrupted work but starts nothing. The per-buyer all-message checkpoint is authoritative in SQLite; date-range/recent jobs use independent cursors. Existing business records, images and fulfilment events are never reset by these endpoints.
