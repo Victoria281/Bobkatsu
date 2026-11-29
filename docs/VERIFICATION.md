@@ -2,15 +2,15 @@
 
 Local verification on 30 November 2026:
 
-- Pytest: **116 passed**. Adds false-detection exclusions, hidden list/detail/data reads, persistence on reimport, shared-bill protection, receipt/item preservation, authenticated deletion and casual-keyword rejection. Also covers billing names, atomic packing collection, stale selections, idempotency, missing-item reports, BREAKDOWN extraction, manual sync and free-host recovery.
-- Vitest: **4 passed** for reconciliation selectors and alias matching.
-- Playwright in installed Microsoft Edge: **6 passed**. Checks desktop/mobile picker alignment and compact row heights, individual/partial/whole-order selection, receipt updates, persistent handled state, renaming, deletion after handling and retained receipts after reload. Also covers navigation, reconciliation and manual import. Layouts inspected in `data/qa-packing-picker-desktop.png` and `data/qa-packing-picker-mobile.png`.
+- Pytest: **160 passed**. Adds atomic multi-item missing reports, per-item canonical hashtags, shared photo associations, duplicate item-ID handling and rejection of foreign items without partial writes. Also covers pre-import reports, stable identity attachment/merging, refund/mailing follow-ups, MMU, reconciliation and free-host recovery.
+- Vitest: **9 passed** for reconciliation, completed-buyer visibility, revival by open reports, order-only collection, temporary buyers and follow-up flags.
+- Playwright in installed Microsoft Edge: **14 passed**. Adds the username-first mobile flow, matching-hashtag auto-expansion, selection of several previously collected items across orders, a single submit with shared photo, and canonical references in the resulting reports. Also covers temporary buyers/merging, collected lists, refund/mailing follow-ups, MMU and earlier workflows. Collected-buyer receipts and the old-order case use intercepted fixtures; reporting/follow-up/merge flows use the real local API and demo storage. Mobile picker inspected in `data/qa-mobile-report-item-picker.png`.
 - TypeScript and Vite production build: passed.
 - npm audit: **0 reported vulnerabilities** at verification.
 
 Pytest emits one dependency deprecation warning: Starlette plans to replace its httpx TestClient integration. No failing assertion is suppressed.
 
-The user-provided public source spreadsheet was read without credentials through its BREAKDOWN CSV endpoint. The production parser matched only the confirmed test handle @Vic12424123: rows 53–55, three item rows, 35 units, SGD 70, no extraction issues. No live business database was changed. No live Telegram account, Google service account or Cloudinary account was accessed. The sample SVG is a labelled illustration. No load/quota benchmark was performed; deployment files were not deployed or container-tested.
+The user-provided public source spreadsheet was read without credentials through its BREAKDOWN CSV endpoint. The production parser matched only the confirmed test handle @Vic12424123: rows 53–55, three item rows, 35 units, SGD 70, no extraction issues. No live business database was changed. No live Telegram account, Google service account or Cloudinary account was accessed. The MMU photo test reuses a labelled demo illustration; live photo upload uses the existing Cloudinary integration and was not exercised against a real account. No load/quota benchmark was performed; deployment files were not deployed or container-tested.
 
 Free Render uses remote operational state in Google Sheets and a private session seed in Render secrets. Free-host suspension can interrupt a job; reopening the site marks it interrupted and requires manual Resume. API quotas, free compute limits and real Render deployment behavior still need live validation. No keep-alive service or automatic scan has been added.
 

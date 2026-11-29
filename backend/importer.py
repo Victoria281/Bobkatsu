@@ -29,6 +29,8 @@ def ingest(db, buyer_id, message_id, text, links=(), date=None, outgoing=True):
         if old.get('ignored'):
             return 'ignored'
         if old['fingerprint'] != fingerprint:
+            from .record_edits import needs_buyer_review
+            needs_buyer_review(buyer)
             review(db, 'Source message edited; existing records preserved', key, 'changed_source', {'text': text, 'links': list(links)}, old)
             return 'changed'
         from .bill_names import recover_bill_names
@@ -40,6 +42,8 @@ def ingest(db, buyer_id, message_id, text, links=(), date=None, outgoing=True):
     source = add(db, 'Source_Messages', id=key, buyer_id=buyer_id, telegram_chat_id=buyer['telegram_user_id'],
                  telegram_message_id=message_id, original_message=text, extracted_links=parsed.get('links', []),
                  message_date=date or now(), message_type=parsed['kind'], fingerprint=fingerprint)
+    from .record_edits import needs_buyer_review
+    needs_buyer_review(buyer)
     if parsed['kind'] == 'review':
         review(db, parsed['reason'], key)
     elif parsed['kind'] == 'packing':

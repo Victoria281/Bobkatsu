@@ -191,8 +191,8 @@ def create_router(repository, importer, reader, admin):
             raise ValueError('Unknown classification')
         if body.action=='approve':
             def approve(db):
-                buyer=next((b for b in db['Buyers'] if b['telegram_user_id']==contact['telegram_user_id']),None)
-                return buyer or add(db,'Buyers',telegram_user_id=contact['telegram_user_id'],username=contact['username'],display_name=contact['display_name'],aliases=[],notes='',review_status='unreviewed')
+                from .buyer_workflows import attach_contact
+                return attach_contact(db,contact)
             buyer=repository.mutate(approve)
             contact['buyer_id']=buyer['id']
             importer.set_buyer(buyer['id'],excluded_from_import=False)

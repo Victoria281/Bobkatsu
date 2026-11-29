@@ -25,9 +25,14 @@ def parse_message(text, links=()):
     urls = list(dict.fromkeys([*links, *re.findall(r'https?://[^\s<>]+', text)]))
     sheets = re.findall(r'docs\.google\.com/spreadsheets/d/([\w-]+)', ' '.join(urls))
     hashtags = re.findall(r'#[\w]+', text, flags=re.UNICODE)
+    # Billing templates often mention the packing notification that will follow later.
+    # A quoted/future packing phrase must not outrank the actual billing content.
+    primary_packing=bool(re.match(r'\s*(?:(?:hi|hello)[!,.:]?\s*)?(?:this is (?:a |your )?packing (?:message|notification)|(?:we |i )?(?:will be|are|am) packing (?:the following|your|these)|packing(?: list| notice| update)?\s*[:!\n])',text,re.I))
+    explicit_billing=bool(billing_name(text) or re.search(r'^\s*(?:billing(?: message| notice| update)?|invoice)\s*(?:[:!\n]|$)|\bthis is (?:a |your )?billing message\b',text,re.I))
+    billing_context=bool(sheets or explicit_billing or re.search(r'\bbilling\b|\b(?:paynow|paylah|total payable)\b',text,re.I))
     packing_notice=re.search(r'\b(?:packing (?:message|notification)|(?:will be|are|am) packing (?:the following|your|these)|(?:already|have|has) packed|items (?:are|were) packed|mass meetup)\b',text,re.I)
     packing_list=re.search(r'^\s*(?:packing|packed)(?:\s+(?:list|update|notice))?\s*[:!]?\s*$',text,re.I|re.M) and ('\n' in text and (hashtags or len(text.splitlines())>2))
-    if packing_notice or packing_list:
+    if (packing_notice or packing_list) and not explicit_billing and (primary_packing or not billing_context):
         references = []
         for line in text.splitlines():
             line = line.strip(' \t•*-')
@@ -41,7 +46,9 @@ def parse_message(text, links=()):
                             'quantity': int(explicit[2] or explicit[3]) if explicit else None})
         return {'kind': 'packing', 'references': references, 'entries': entries, 'reported_packed': bool(re.search(r'\b(?:already packed|have packed|items (?:are|were) packed)\b', text, re.I)), 'links': urls}
     billing_notice=re.search(r'\b(?:total(?: payable)?\s*[:=]?\s*(?:SGD|S\$|\$)?\s*\d|thank you.*(?:order|purchas)|(?:your|the) bill\b|please (?:access|check|view|pay).*(?:bill|payment))',text,re.I)
-    if not (sheets or billing_notice or billing_name(text)):
+    if not (sheets or billing_notice or explicit_billing):
+        if re.search(r'\bbilling\b',text,re.I):
+            return {'kind':'review','reason':'Billing-related message requires interpretation','links':urls}
         if re.search(r'\b(refund|mailed|merchandise|shipping|order amendment)\b', text, re.I):
             return {'kind': 'review', 'reason': 'Merchandise message requires interpretation', 'links': urls}
         return {'kind': 'ignore'}

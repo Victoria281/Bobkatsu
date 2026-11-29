@@ -124,7 +124,8 @@ def data(auth=Depends(admin)):
     from .message_removal import visible_tables
     tables=visible_tables(repo.snapshot())
     tables['Buyers']=importer.buyers()
-    return {'tables': tables, 'jobs': repo.jobs(), 'demo': demo, 'statuses': STATES}
+    return {'tables': tables, 'jobs': repo.jobs(), 'demo': demo, 'statuses': STATES,
+            'workspace_key':stable('workspace',repo.demo,repo.sheet_id if not repo.demo else str(repo.directory.resolve()))}
 
 
 def list_endpoint(table):
@@ -227,6 +228,10 @@ class _RuntimeService:
 
 from .sync_routes import create_router
 app.include_router(create_router(_RuntimeService('repo'), _RuntimeService('importer'), _RuntimeService('reader'), admin))
+from .mmu_routes import create_router as create_mmu_router
+app.include_router(create_mmu_router(_RuntimeService('repo'),admin))
+from .buyer_workflow_routes import create_router as create_buyer_workflow_router
+app.include_router(create_buyer_workflow_router(_RuntimeService('repo'),_RuntimeService('importer'),admin))
 
 
 @app.post('/api/history/{key}/undo')
@@ -294,6 +299,19 @@ class BuyerEdit(Strict):
     aliases: list[str] = Field(default_factory=list, max_length=100)
     notes: str = Field(default='', max_length=10000)
     review_status: Literal['verified', 'unreviewed'] = 'unreviewed'
+
+
+class PastedItems(Strict):
+    buyer_id: str
+    text: str = Field(min_length=1,max_length=100000)
+    commit: bool = False
+
+
+@app.post('/api/bills/{key}/paste-items')
+def paste_bill_items(key: str,body: PastedItems,auth=Depends(admin)):
+    from .pasted_items import paste_for_bill
+    operation=lambda db:paste_for_bill(db,key,body.buyer_id,body.text,body.commit)
+    return repo.mutate(operation) if body.commit else operation(repo.snapshot())
 
 
 @app.patch('/api/buyers/{key}')
@@ -388,14 +406,15 @@ def remove_billing_message(key: str,auth=Depends(admin)):
 
 
 class PackingReceipt(Strict):
-    item_ids: list[str] = Field(min_length=1,max_length=500)
-    revisions: dict[str,int]
+    item_ids: list[str] = Field(default_factory=list,max_length=500)
+    revisions: dict[str,int] = Field(default_factory=dict)
+    unitemized_bill_ids: list[str] = Field(default_factory=list,max_length=500)
 
 
 @app.post('/api/packing/{key}/receive')
 def confirm_packing_receipt(key: str,body: PackingReceipt,auth=Depends(admin)):
     from .packing import receive_packing
-    return repo.mutate(lambda db:receive_packing(db,key,body.item_ids,body.revisions))
+    return repo.mutate(lambda db:receive_packing(db,key,body.item_ids,body.revisions,body.unitemized_bill_ids))
 
 
 @app.post('/api/packing/{key}/resolve')
@@ -533,8 +552,8 @@ class Dialog(Strict):
 def select_buyers(body: list[Dialog], auth=Depends(admin)):
     def operation(db):
         for dialog in body:
-            if not any(b['telegram_user_id'] == dialog.telegram_user_id for b in db['Buyers']):
-                add(db, 'Buyers', **dialog.model_dump(), aliases=[], review_status='unreviewed', notes='')
+            from .buyer_workflows import attach_contact
+            attach_contact(db,dialog.model_dump())
         return db['Buyers']
     return repo.mutate(operation)
 

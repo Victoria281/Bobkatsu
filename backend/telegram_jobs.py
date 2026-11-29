@@ -41,7 +41,7 @@ class ManualJobs:
         db=self.repository.snapshot()
         saved={s['id']:s for s in self.repository.operational_all('buyer_sync')}
         jobs=self.repository.jobs()
-        return [{**buyer, **(saved.get(buyer['id']) or self.initial_state(buyer['id'],jobs,buyer))} for buyer in db['Buyers']]
+        return [{**buyer, **(saved.get(buyer['id']) or self.initial_state(buyer['id'],jobs,buyer))} for buyer in db['Buyers'] if not buyer.get('dismissed')]
 
     def eligible(self):
         return [b for b in self.buyers() if b['historical_import_status'] == 'imported'
@@ -125,6 +125,8 @@ class ManualJobs:
                     raise ValueError('Select at least one buyer')
                 buyer_ids = list(dict.fromkeys(buyer_ids))
                 for key in buyer_ids:
+                    if not get(self.repository.snapshot(),'Buyers',key).get('telegram_user_id'):
+                        raise ValueError('Discover and select this buyer’s Telegram chat before importing')
                     state = self.state(key)
                     if state['excluded_from_import'] or state['approval_status'] != 'approved':
                         raise ValueError('Only approved, non-excluded buyers can be scanned')

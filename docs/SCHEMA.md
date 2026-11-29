@@ -31,6 +31,13 @@ Tabs and payloads:
 |Remote_Operations|namespace, key, part, count, checksum, data; chunked live jobs, buyer_sync, contacts and import_preferences|
 |Write_Receipts|last 100 atomic mutation receipt IDs and commit timestamps|
 |Buyer_Import_History|job_id, buyer_id, job_type, trigger_type=manual, status, previous/new checkpoint, counts, duration, timestamps, error_summary|
+|MMU_Batches|name, created_on; one saved meetup roster|
+|MMU_Buyers|batch_id, input_name, buyer_id or null, candidate_buyer_ids, status=unmatched/ready/packed, selections (item_id, quantity, revision), report_ids, unitemized_bill_ids, message, packed_at|
+|Buyer_Followups|buyer_id, kind=refund/mail_order, item_ids, description, reference, optional master_bill_id, whole_order, amount, notes, status=pending/in_progress/completed/cancelled, tracking_number, created_on, updated_at|
+
+Manual pre-import Buyers use `telegram_user_id=null`, `temporary=true`, `registration_source=manual_followup`. They remain not imported and cannot start scanning until an explicitly selected discovered chat attaches its verified Telegram ID. The stable buyer ID is retained, preserving reports and photos. Merged temporary buyers are archived with dismissed, merged_into and merged_at; moved reports retain original_buyer_id and an Import_Logs merge record preserves the incorrect username without adding it as an alias.
+
+Buyer-reported `Discrepancies` can omit item_id. They also store reference, optional master_bill_id, priority=informed/urgent, report_source, reported_at and packed_mmu_entry_id. Reports use Image_Links with entity_type=Discrepancies for private photos. A report alone does not rewrite purchased quantity allocations. MMU packing is distinct from receiving; an MMU status never implies collection.
 
 Every row also carries an ID and revision. Live writes serialize under a process/file lock; one atomic Google `spreadsheets.batchUpdate` commits the changed business tables, operational records and a write receipt together. Only changed tabs are written. A transport error is checked against the same-batch receipt before reporting failure. Live mode never relies on or replays the local SQLite journal; losing local storage does not discard committed work. Demo mode retains its local JSON/SQLite adapter.
 

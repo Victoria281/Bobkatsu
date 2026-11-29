@@ -1,13 +1,14 @@
 """Discovery is metadata only. Only explicitly selected chats become buyer records."""
 import copy
 from .domain import add, get, now, stable
+from .parsing import normalize
 
 
 def queue(importer):
     buyers=importer.buyers()
     contacts=importer.repository.operational_all('contacts')
-    by_telegram={b['telegram_user_id']:b for b in buyers}
-    result=[{**b,'buyer_id':b['id'],'is_discovered_chat':False} for b in buyers]
+    by_telegram={b['telegram_user_id']:b for b in buyers if b.get('telegram_user_id')}
+    result=[{**b,'buyer_id':b['id'],'is_discovered_chat':False} for b in buyers if b.get('telegram_user_id')]
     by_id={b['telegram_user_id']:b for b in result}
     for contact in contacts:
         telegram_id=contact['telegram_user_id']
@@ -15,7 +16,9 @@ def queue(importer):
             if contact.get('classification')=='excluded':
                 by_id[telegram_id]['excluded_from_import']=True
             continue
-        result.append({'id':f'chat:{telegram_id}','buyer_id':None,'telegram_user_id':telegram_id,
+        temporary=[b for b in buyers if not b.get('telegram_user_id') and normalize(contact.get('username','')) and normalize(contact.get('username','')) in {normalize(v) for v in [b.get('username',''),*b.get('aliases',[])]}]
+        linked=temporary[0] if len(temporary)==1 else None
+        result.append({'id':linked['id'] if linked else f'chat:{telegram_id}','buyer_id':linked['id'] if linked else None,'telegram_user_id':telegram_id,
                        'username':contact.get('username',''),'display_name':contact.get('display_name',''),
                        'aliases':[],'historical_import_status':'not_imported','approval_status':'unreviewed',
                        'excluded_from_import':contact.get('classification')=='excluded',
@@ -49,10 +52,8 @@ def register_selected(importer,keys,kind='historical'):
         operations=[]
         buyer_ids=[]
         for row in selected:
-            buyer=next((b for b in db['Buyers'] if b['telegram_user_id']==row['telegram_user_id']),None)
-            if buyer is None:
-                buyer=add(db,'Buyers',id=stable('telegram-buyer',row['telegram_user_id']),telegram_user_id=row['telegram_user_id'],
-                          username=row['username'],display_name=row['display_name'],aliases=[],notes='',review_status='unreviewed')
+            from .buyer_workflows import attach_contact
+            buyer=attach_contact(db,row)
             state=copy.deepcopy(states[buyer['id']]) if row['buyer_id'] else importer.initial_state(buyer['id'],[])
             state.update(approval_status='approved',excluded_from_import=False,sync_mode='manual_only')
             buyer.update(approval_status='approved',excluded_from_import=False)
