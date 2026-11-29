@@ -35,7 +35,7 @@ attempts = {}
 @asynccontextmanager
 async def lifespan(app):
     repo.initialize()
-    repo.snapshot()  # journal recovery before serving writes
+    repo.snapshot()  # load remote business and operational state before serving writes
     importer.recover()
     yield
 
@@ -115,7 +115,8 @@ def logout(response: Response, auth=Depends(admin)):
 
 @app.get('/api/health')
 def health():
-    return {'status': 'ok', 'mode': 'demo' if demo else 'live'}
+    return {'status': 'ok', 'mode': 'demo' if demo else 'live',
+            'operational_storage': 'google_sheets' if repo.remote_operations else 'local_demo'}
 
 
 @app.get('/api/data')

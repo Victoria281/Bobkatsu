@@ -75,4 +75,4 @@ There is no scheduling or live-listener endpoint. `/api/sync/config` always repo
 |Explicit Telegram session status check|POST `/api/telegram/connection`|
 |Refresh all/source/buyer spreadsheets|POST `/api/sync/sources/refresh`, `/api/sync/sources/{id}/refresh`, `/api/sync/buyers/{id}/sources`|
 
-Job controls additionally accept `cancel`. Resume/retry require an explicit action; startup marks interrupted work but starts nothing. The per-buyer all-message checkpoint is authoritative in SQLite; date-range/recent jobs use independent cursors. Existing business records, images and fulfilment events are never reset by these endpoints.
+Job controls additionally accept `cancel`. Resume/retry require an explicit action; startup marks interrupted work but starts nothing. The live per-buyer all-message checkpoint is authoritative in Google Sheets Remote_Operations; date-range/recent jobs use independent cursors. Existing business records, images and fulfilment events are never reset by these endpoints.

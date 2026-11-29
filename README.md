@@ -81,7 +81,7 @@ Telethon prompts for your phone, login code and 2FA password as required. These 
 
 Settings configure the default history batch, incremental processing chunk and the recent edit-rescan window. There are no frequency or automatic-sync controls. Only one Telegram scanning job runs at a time, protected by a worker/file lease. An active job can finish without the browser; no job can run while the backend is offline. The next manual sync catches up from the last committed checkpoint.
 
-For existing installations, startup adds the operational SQLite tables and the missing `Buyer_Import_History` tab without resetting data. Optionally run `.\.venv\Scripts\python.exe -m scripts.migrate_manual_sync` to initialize metadata eagerly. Legacy completed full-scan jobs can supply trusted all-message checkpoints; the importer never invents a checkpoint from only the highest stored relevant message. Without a completed full scan, perform an idempotent historical import first. See [manual extension plan](docs/MANUAL_SYNC_PLAN.md).
+For existing installations, live startup adds `Remote_Operations`, `Write_Receipts` and `Buyer_Import_History` tabs without resetting data. Live jobs and checkpoints are stored in Google Sheets; SQLite is retained only for local demo state. Optionally run `.\.venv\Scripts\python.exe -m scripts.migrate_manual_sync` to initialize metadata eagerly. Legacy completed full-scan jobs can supply trusted all-message checkpoints; the importer never invents a checkpoint from only the highest stored relevant message. Without a completed full scan, perform an idempotent historical import first. See [manual extension plan](docs/MANUAL_SYNC_PLAN.md).
 
 Configure unresolved spreadsheet mappings and review uncertain extraction records separately. Message scanning can complete while a spreadsheet still needs mapping or access; source errors are displayed and jobs report completed with errors. Real 200-buyer throughput and live integrations remain unverified.
 
@@ -144,17 +144,17 @@ The browser suite starts isolated demo servers on ports 8001/5174. On a machine 
 Deploy the requested Python backend on EC2 or a single ECS task with a persistent encrypted volume. This application is not a Cloudflare Worker: Telethon and the Python process need their own runtime. See [deployment files](deploy/) for a Docker image, local compose configuration and reverse proxy example.
 
 1. Build frontend assets with `npm ci && npm run build`. Serve `dist/` behind Nginx/ALB HTTPS, with SPA fallback; proxy `/api` to FastAPI on the same origin. Do not deploy an unauthenticated backend with real records.
-2. Run **one backend replica, one Uvicorn worker**. The current journal/file-lock strategy requires one persistent writer host. No autoscaling or multi-host active writers. Keep the master spreadsheet exclusively application-managed during runtime.
+2. Run **one backend replica, one Uvicorn worker**. The current file-lock and cached Sheets strategy requires one active writer process. Pause import jobs before deploying a new version, and never run local and hosted writers against the same live database simultaneously. No autoscaling or multi-host active writers. Keep the master spreadsheet exclusively application-managed during runtime.
 3. Put credentials in AWS Secrets Manager / SSM and inject them at runtime; mount the Google key and Telegram session under a private encrypted `secrets` path. Use a dedicated IAM role, least privilege security groups and no public access to data volumes. Set secure cookies and a long random session secret; allow only your configured frontend origin. Restrict access further with a VPN or private network if desired.
-4. Persist `DATA_DIR` across restarts: it contains import checkpoints, the WAL journal and writer lock. SQLite is used for operational state only in live mode. Cloudinary stores images; Google Sheets stores all business records.
-5. Back up the master spreadsheet regularly and retain exports. Use **Settings → Export database backup** for a full JSON snapshot. Back up the operational SQLite file only with the backend stopped or SQLite’s backup mechanism. Copy the Telegram session only to a secure encrypted backup.
-6. To restore business data, stop the backend, restore the application tabs from a known-good spreadsheet copy, then resolve/clear pending journal entries deliberately before restart so stale operations are not replayed onto the restored database. Retain the pre-restore data directory for investigation. There is intentionally no one-click destructive restore endpoint.
+4. In live mode, Google Sheets stores business records, jobs, checkpoints, discovery classifications and preferences. `DATA_DIR` is disposable local state for locks and the restored Telegram session. Configure the session seed secret for hosts with ephemeral filesystems. Cloudinary stores images.
+5. Back up the master spreadsheet regularly and retain exports. Use **Settings → Export database backup** for a full JSON snapshot. The export includes remote operational records. Only older live deployments or local demos need a separate SQLite backup; use SQLite’s backup mechanism or stop the process before copying it. Copy the Telegram session only to a secure encrypted backup.
+6. To restore business data, stop the backend, restore the application tabs from a known-good spreadsheet copy, including the remote operational tabs and receipts, then restart. Live mode never replays a local journal onto Sheets. Retain a copy of the pre-restore spreadsheet for investigation. There is intentionally no one-click destructive restore endpoint.
 
 ## Render: credentials and deployment walkthrough
 
-The Render recipe is **one Docker Web Service** serving React and FastAPI at the same HTTPS URL, with **one persistent disk**. Use `deploy/Render.Dockerfile`, not the backend-only AWS Dockerfile. The image builds the frontend and serves `dist/` through FastAPI. No additional static site, CORS proxy, cron job, worker service, Postgres or Redis is required for the current single-admin design. Sync remains manual-only.
+The Render recipe is **one Free Docker Web Service** serving React and FastAPI at the same HTTPS URL. **No persistent disk is required.** Use `deploy/Render.Dockerfile`, not the backend-only AWS Dockerfile. The image builds the frontend and serves `dist/` through FastAPI. No additional static site, CORS proxy, cron job, worker service, Postgres or Redis is required for the current single-admin design. Sync remains manual-only.
 
-Use a paid disk-capable service: [Render free web services](https://render.com/docs/free) cannot attach persistent disks and lose filesystem changes on restart/redeploy. [Persistent disks](https://render.com/docs/disks) preserve the operational SQLite checkpoints and Telegram session; Google Sheets remains the business database. Check the dashboard’s current service and disk pricing before creating resources.
+Live business and operational records are durable in Google Sheets. The private `telegram-session.txt` Render secret reconstructs the local Telegram session after a filesystem reset. [Free Render services](https://render.com/docs/free) can sleep or restart; interrupted jobs are marked interrupted at startup and wait for your manual Resume. No keep-alive pinger or hourly sync is added. Free-tier cold starts, capacity and API quotas still apply; this is not an always-on hosting guarantee.
 
 ### 1. Obtain Telegram credentials locally
 
@@ -168,7 +168,7 @@ Use a paid disk-capable service: [Render free web services](https://render.com/d
 .\.venv\Scripts\python.exe scripts/export_telegram_session.py | Set-Clipboard
 ```
 
-Paste this privately into Render’s `telegram-session.txt` secret file in step 5. It is base64 encoding, **not encryption**, and grants account access. Do not run the export unpiped in recorded terminals. Avoid using the same session simultaneously on the local machine and Render. The backend copies the seed to its persistent session file only when that file does not already exist; it never overwrites an existing live session on a redeploy.
+Paste this privately into Render’s `telegram-session.txt` secret file in step 5. It is base64 encoding, **not encryption**, and grants account access. Do not run the export unpiped in recorded terminals. Avoid using the same session simultaneously on the local machine and Render. The backend copies the seed to a disposable local session file only when no local file exists. After a free Render filesystem reset, it restores the file again from the same secret. Keep the secret configured. If that authorization is revoked, log in locally again and replace the secret. An existing local session file is never silently overwritten.
 
 ### 2. Configure Google Sheets
 
@@ -215,8 +215,10 @@ Open [Render Dashboard](https://dashboard.render.com/) → **New → Web Service
 |Docker build context|Repository root / `.`|
 |Docker command|Leave blank; use the image’s default|
 |Health check path|`/api/health`|
+|Instance type|Free|
 |Instances|1; do not enable autoscaling|
-|Persistent disk|Start with 1 GB, mounted at `/var/data`|
+|Persistent disk|None|
+|Auto-deploy|Prefer manual deploys; pause running imports before deploying|
 
 Render supplies `PORT`; the image uses it automatically. Do not enter an npm dev command as the production start command. See [Render Docker deployment](https://render.com/docs/docker).
 
@@ -239,8 +241,8 @@ Add environment variables using **plain values without surrounding dotenv quotes
 |`COOKIE_SECURE`|`true`|
 |`FRONTEND_URL`|The actual service URL, e.g. `https://oshikatsu-world.onrender.com`, no trailing slash|
 |`BACKEND_URL`|The same actual service URL|
-|`DATA_DIR`|`/var/data/operations`|
-|`TELEGRAM_SESSION_PATH`|`/var/data/telegram`|
+|`DATA_DIR`|`/app/data`|
+|`TELEGRAM_SESSION_PATH`|`/app/data/telegram`|
 |`TELEGRAM_SESSION_BASE64_FILE`|`/etc/secrets/telegram-session.txt`|
 |`TELEGRAM_API_ID`|Your Telegram API ID|
 |`TELEGRAM_API_HASH`|Your Telegram API hash|
@@ -252,19 +254,27 @@ Add environment variables using **plain values without surrounding dotenv quotes
 
 `STATIC_DIR` is already configured by the Docker image. Leave `TELEGRAM_SESSION_BASE64` blank when using the secret file. Cloudinary variables can be omitted until you configure photos. If the final Render hostname differs from the name you chose, update both URL variables to the actual address and redeploy before testing mutations. Never create an hourly cron service: all app syncs remain manual.
 
-If the service-creation screen does not expose disks/secret files before its first deploy, create the service in `APP_MODE=demo` with `COOKIE_SECURE=true` and the correct URL variables, then add disk/secrets and switch to `live` before importing real data. This is a temporary sample-data deployment; do not treat demo storage as the live business database.
+If the service-creation screen does not expose secret files before its first deploy, create the service in `APP_MODE=demo` with `COOKIE_SECURE=true` and the correct URL variables, then add secrets and switch to `live` before importing real data. This is a temporary sample-data deployment; do not treat demo storage as the live business database.
 
 ### 6. Verify a small live import
 
-1. Wait for the deployment to report Live. The API initializes missing database tabs on live startup; no separate pre-deploy database command is required. Persistent disks are unavailable during build/pre-deploy steps.
-2. Open `https://YOUR-ACTUAL-SERVICE.onrender.com/api/health` and check that it reports `status: ok` and `mode: live`.
+1. Wait for the deployment to report Live. The API initializes missing database tabs on live startup; no separate pre-deploy database command is required. Live import state is loaded from Google Sheets; no disk or pre-deploy migration command is needed.
+2. Open `https://YOUR-ACTUAL-SERVICE.onrender.com/api/health` and check that it reports `status: ok`, `mode: live` and `operational_storage: google_sheets`.
 3. Open the main URL and sign in with the password you selected, not `demo-admin`.
 4. Open **Telegram Import → Settings → Check Telegram connection**. It should report connected. Then explicitly discover conversations and approve **one known buyer** before your first small history import.
 5. Check their original message evidence, quantities and collection history. Configure a source mapping, then verify one source spreadsheet import before increasing batch size to 10.
 6. Test one manual incremental sync. If no messages are new, last successful sync should update and last new-message time should remain unchanged.
 7. When Cloudinary is configured, upload one small product photo and check its private preview.
 
-Common problems: `403` from Google usually means the wrong service account email was shared or the API is disabled; failed login mutations/CSRF usually mean `FRONTEND_URL` does not exactly match the browser origin; lost state usually means the disk was not mounted or a data/session path is outside it. Reconnection-required means the session seed, Telegram API pair or Telegram authorization needs checking. If deliberately replacing an existing Telegram session, pause jobs and perform a controlled session-file replacement; changing the seed alone does not overwrite the persisted session.
+Common problems: `403` from Google usually means the wrong service account email was shared or the API is disabled; failed login mutations/CSRF usually mean `FRONTEND_URL` does not exactly match the browser origin; missing old progress can mean you selected the wrong database spreadsheet or need to migrate an older live SQLite database. New live jobs survive an empty local filesystem. Reconnection-required means the session seed, Telegram API pair or Telegram authorization needs checking. If deliberately replacing an existing Telegram session, pause jobs and perform a controlled session-file replacement; changing the seed alone does not overwrite a currently running local session; restart/redeploy after changing the secret so the ephemeral instance can recreate it.
+
+For an existing deployment with a genuine live `operations.sqlite`, stop the old writer and explicitly migrate it before discarding that file:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.migrate_remote_operations PATH_TO_LIVE_OPERATIONS.sqlite --confirm-live-source
+```
+
+This inserts missing operational records only. Do not migrate a demo database into live Sheets. Existing business-facing buyer checkpoints from a completed historical import are also recognized during upgrade. If the old ephemeral SQLite file was already lost, its job details cannot be reconstructed; reimport idempotently to establish any missing history/checkpoints. Never reset or replace the main database spreadsheet just to upgrade hosting.
 
 The Render configuration and session/static-serving helpers are locally tested. No Render account was connected, no service was provisioned, and no live API credentials were tested by the agent. The multi-stage image must still be built and deployed on your Render account.
 

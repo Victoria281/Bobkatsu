@@ -25,12 +25,16 @@ Tabs and payloads:
 |Image_Links|image_id, entity_type, entity_id|
 |Source_Messages|buyer_id, telegram_chat_id, telegram_message_id, original_message, extracted_links, message_date, fingerprint, message_type|
 |Spreadsheet_Sources|spreadsheet_id/url, mapping_configuration, access_status, error_message, last_synced_at|
-|Import_Logs|source/job audit; durable operational job state is SQLite|
+|Import_Logs|source/job audit; durable live operational state is Remote_Operations in Google Sheets|
 |Settings|setting_key, setting_value|
 |Review_Queue|reason, kind, source_id, proposed, original, status|
+|Remote_Operations|namespace, key, part, count, checksum, data; chunked live jobs, buyer_sync, contacts and import_preferences|
+|Write_Receipts|last 100 atomic mutation receipt IDs and commit timestamps|
 |Buyer_Import_History|job_id, buyer_id, job_type, trigger_type=manual, status, previous/new checkpoint, counts, duration, timestamps, error_summary|
 
-Every row also carries an ID and optimistic revision. Business writes are serialized under a cross-process file lock; one atomic Google `spreadsheets.batchUpdate` updates all affected tabs in one request. A local WAL journal stores each planned operation before remote submission. Recovery replays an identical full-tab snapshot under the lock if acknowledgement was interrupted; the journal is marked complete only afterward. Startup recovery precedes subsequent writes. Deploy exactly one backend replica, with persistent data volume, one shared lock and one Uvicorn worker. Multi-host active writers are unsupported. Do not manually write to the database spreadsheet while the service is running.
+Every row also carries an ID and revision. Live writes serialize under a process/file lock; one atomic Google `spreadsheets.batchUpdate` commits the changed business tables, operational records and a write receipt together. Only changed tabs are written. A transport error is checked against the same-batch receipt before reporting failure. Live mode never relies on or replays the local SQLite journal; losing local storage does not discard committed work. Demo mode retains its local JSON/SQLite adapter.
+
+Deploy exactly one backend replica and one Uvicorn worker. Pause imports before deployment; overlapping hosts/writers are unsupported. The file lock is local and does not provide a distributed Sheets compare-and-swap. Do not manually edit application-managed tabs while the service is running.
 
 Sheets reads are cached for 30 seconds; writes invalidate the cache. Exponential retry handles 429/5xx. Backend uses batched reads; frontend loads a versioned snapshot and filters locally for this scale (pagination in buyer directory). This avoids per-item remote requests, but is not a paginated server API for very large datasets.
 
@@ -42,8 +46,10 @@ Dependencies and credentials: see requirements.txt, package.json, .env.example a
 
 ## Manual import migration and checkpoint ownership
 
-Operational SQLite `buyer_sync` owns each buyer’s contiguous `last_scanned_message_id`, history-import status and sync attempt/result metadata. `contacts` stores only discovered private-dialog metadata, approvals and exclusions. `import_preferences` stores manual selection criteria and chunk/window preferences. These are additive tables; existing jobs and business records remain intact. No scheduler or live listener is installed.
+Live `Remote_Operations` records own each buyer's contiguous all-message checkpoint, job progress, history-import status, discovery approvals/exclusions and preferences. JSON records are split into 5,000-character parts with a whole-record checksum; missing or corrupt parts stop recovery rather than resetting progress. Large 200-buyer jobs are not constrained to one Sheets cell.
 
-Google Buyers payloads mirror import metadata for UI/export; they are projections, never a second checkpoint authority. Buyer_Import_History stores business-facing results. A message chunk (up to 100 scanned messages) and its deterministic Import_Logs result commit through the existing Sheets journal before SQLite advances. If SQLite acknowledgement is interrupted, the same chunk is replayed by ID without duplicate business rows. Every scanned ID counts, including discarded incoming/casual messages. Custom ranges and recent edit scans own job-local cursors only and never move the normal incremental checkpoint.
+Google Buyers payloads mirror import metadata for UI/export. Buyer_Import_History stores business-facing results. Each message chunk, its deterministic Import_Logs result, buyer checkpoint and job cursor commit in the same Sheets transaction. A restart therefore sees either the entire chunk or none of it. Every scanned ID counts, including discarded incoming/casual messages. Custom ranges and recent edit scans use job-local cursors and never move the normal incremental checkpoint.
+
+Render's filesystem can be disposable. The Telegram SQLite session is restored from a private Render secret after a cold reset; its local entity cache can be repopulated from dialog metadata when needed. No Telegram credentials or session bytes are written into the business spreadsheet. An optional explicit migration script imports older LIVE SQLite operational data; demo data is never promoted automatically. Startup marks previously active remote jobs interrupted in one batch and never resumes a scan automatically.
 
 Google source row numbers remain provenance, not new permanent item identities. Unchanged rows match as a multiset across reordering, including repeated identical purchases. Unique name/variation changes produce item proposals using existing IDs; ambiguous identity changes and removals require review. Existing IDs are preserved during this upgrade. Original source values remain separate from manual item corrections.

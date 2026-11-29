@@ -49,7 +49,8 @@ def create_router(repository, importer, reader, admin):
         return {**{'historical_batch_size':10,'incremental_chunk_size':10,'recent_message_reconciliation_days':7},
                 **(repository.operational('import_preferences','config') or {}),
                 'sync_mode':'manual_only','automatic_sync_enabled':False,'live_listener_enabled':False,
-                'next_scheduled_sync':None,'timezone':'Asia/Singapore'}
+                'next_scheduled_sync':None,'timezone':'Asia/Singapore',
+                'operational_storage':'google_sheets' if repository.remote_operations else 'local_demo'}
 
     @router.post('/sync/config')
     def preferences(body: Preferences):

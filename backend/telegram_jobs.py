@@ -14,29 +14,34 @@ KINDS = ('historical', 'incremental', 'reimport', 'range', 'recent')
 
 class ManualJobs:
     def state(self, buyer_id):
-        get(self.repository.snapshot(), 'Buyers', buyer_id)
+        buyer = get(self.repository.snapshot(), 'Buyers', buyer_id)
         saved = self.repository.operational('buyer_sync', buyer_id)
         if saved:
             return saved
-        return self.initial_state(buyer_id,self.repository.jobs())
+        return self.initial_state(buyer_id,self.repository.jobs(),buyer)
 
-    def initial_state(self,buyer_id,jobs):
+    def initial_state(self,buyer_id,jobs,buyer=None):
         # Legacy full scans have trustworthy all-message cursors; relevant-message IDs alone do not.
         legacy = [j for j in jobs if 'job_type' not in j and j.get('job_status')=='completed'
                   and not j.get('start') and not j.get('end') and not j.get('incremental') and buyer_id in j.get('completed_buyers',[])]
         previous = max(legacy, key=lambda j:j.get('completed_at',''), default=None)
-        return {
+        state = {
             'id': buyer_id, 'historical_import_status': 'not_imported', 'last_scanned_message_id': 0,
             'approval_status': 'approved', 'excluded_from_import': False, 'sync_mode': 'manual_only',
             'last_sync_status': 'never_synced',
             **({'historical_import_status':'imported','last_scanned_message_id':previous.get('checkpoints',{}).get(buyer_id,0),
                 'first_historical_import_completed_at':previous.get('completed_at'), 'last_successful_sync_at':previous.get('completed_at')} if previous else {})}
+        if self.repository.remote_operations and buyer and buyer.get('first_historical_import_completed_at') and buyer.get('historical_import_status') == 'imported':
+            state.update({k:v for k,v in buyer.items() if k.startswith(('historical_', 'first_historical_', 'last_', 'earliest_', 'latest_'))})
+        if self.repository.remote_operations and buyer:
+            state.update({k:buyer[k] for k in ('approval_status','excluded_from_import','exclusion_reason') if k in buyer})
+        return state
 
     def buyers(self):
         db=self.repository.snapshot()
         saved={s['id']:s for s in self.repository.operational_all('buyer_sync')}
         jobs=self.repository.jobs()
-        return [{**buyer, **(saved.get(buyer['id']) or self.initial_state(buyer['id'],jobs))} for buyer in db['Buyers']]
+        return [{**buyer, **(saved.get(buyer['id']) or self.initial_state(buyer['id'],jobs,buyer))} for buyer in db['Buyers']]
 
     def eligible(self):
         return [b for b in self.buyers() if b['historical_import_status'] == 'imported'
@@ -58,22 +63,36 @@ class ManualJobs:
         state = self.state(key)
         state.update(approval_status=approval_status, excluded_from_import=excluded_from_import,
                      exclusion_reason=exclusion_reason, sync_mode='manual_only', updated_at=now())
-        self.repository.mutate(lambda db: get(db, 'Buyers', key).update(**{k:v for k,v in state.items() if k!='id'}))
-        self.repository.operational('buyer_sync', key, state)
+        def persist(db):
+            get(db, 'Buyers', key).update(**{k:v for k,v in state.items() if k!='id'})
+            if self.repository.remote_operations:
+                self.repository.operational('buyer_sync',key,state)
+        self.repository.mutate(persist)
+        if not self.repository.remote_operations:
+            self.repository.operational('buyer_sync', key, state)
         return state
 
     def recover(self):
         """Classify interrupted jobs; never start/resume a job at startup."""
-        for job in self.repository.jobs():
-            if job['job_status'] in ('running', 'pending'):
-                self.repository.update_job(job['id'], lambda row: row.update(job_status='interrupted', stage='Awaiting manual resume'))
-                for key in job['buyer_ids']:
-                    if key not in job.get('completed_buyers', []):
-                        state = self.state(key)
-                        if job.get('job_type', 'historical') == 'historical':
-                            state['historical_import_status'] = 'partially_imported' if job.get('checkpoints', {}).get(key) else 'paused'
-                        state['last_sync_status'] = 'interrupted'
-                        self.repository.operational('buyer_sync', key, state)
+        def restore(_db=None):
+            changes=[]
+            for job in self.repository.jobs():
+                if job['job_status'] in ('running', 'pending'):
+                    job.update(job_status='interrupted',stage='Awaiting manual resume')
+                    changes.append(('jobs',job['id'],job))
+                    for key in job['buyer_ids']:
+                        if key not in job.get('completed_buyers', []):
+                            state = self.state(key)
+                            if job.get('job_type', 'historical') == 'historical':
+                                state['historical_import_status'] = 'partially_imported' if job.get('checkpoints', {}).get(key) else 'paused'
+                            state['last_sync_status'] = 'interrupted'
+                            changes.append(('buyer_sync',key,state))
+            if changes:
+                self.repository.operational_batch(changes)
+        if self.repository.remote_operations:
+            self.repository.mutate(restore)
+        else:
+            restore()
 
     def start(self, buyer_ids, start=None, end=None, incremental=False, job_id=None, job_type=None, confirmed=False):
         kind = job_type or ('incremental' if incremental else 'range' if start or end else 'historical')
@@ -124,13 +143,14 @@ class ManualJobs:
             except portalocker.exceptions.LockException:
                 raise ValueError('A Telegram scan is already active in another process')
             try:
+                queued = []
                 if kind=='historical':
                     for buyer_id in job['buyer_ids']:
                         if buyer_id not in job['completed_buyers']:
                             state=self.state(buyer_id)
                             state['historical_import_status']='queued'
-                            self.repository.operational('buyer_sync',buyer_id,state)
-                self.repository.job(job['id'], job)
+                            queued.append(('buyer_sync',buyer_id,state))
+                self.repository.operational_batch([*queued, ('jobs',job['id'],job)])
                 import threading
                 def worker():
                     try:
@@ -156,14 +176,19 @@ class ManualJobs:
         if action not in ('pause', 'cancel') or job['job_status'] not in ('running', 'paused', 'interrupted'):
             raise ValueError('Action is not valid for this job state')
         status = 'paused' if action == 'pause' else 'cancelled'
-        changed=self.repository.update_job(key, lambda row: row.update(job_status=status, stage='Stopped by admin', stopped_at=now()))
-        if job.get('job_type','historical')=='historical':
-            for buyer_id in job['buyer_ids']:
-                if buyer_id not in job.get('completed_buyers',[]):
-                    state=self.state(buyer_id)
-                    state['historical_import_status']='partially_imported' if job.get('checkpoints',{}).get(buyer_id) else 'paused' if action=='pause' else 'not_imported'
-                    self.repository.operational('buyer_sync',buyer_id,state)
-        return changed
+        def stop(_db=None):
+            changed=self.repository.update_job(key, lambda row: row.update(job_status=status, stage='Stopped by admin', stopped_at=now()))
+            changes=[]
+            if job.get('job_type','historical')=='historical':
+                for buyer_id in job['buyer_ids']:
+                    if buyer_id not in job.get('completed_buyers',[]):
+                        state=self.state(buyer_id)
+                        state['historical_import_status']='partially_imported' if job.get('checkpoints',{}).get(buyer_id) else 'paused' if action=='pause' else 'not_imported'
+                        changes.append(('buyer_sync',buyer_id,state))
+            if changes:
+                self.repository.operational_batch(changes)
+            return changed
+        return self.repository.mutate(stop) if self.repository.remote_operations else stop()
 
     async def fetch_page(self, client, buyer, checkpoint, boundary=None):
         if self.repository.demo:
@@ -186,10 +211,25 @@ class ManualJobs:
         kind = job['job_type']
         checkpoint = max(m.id for m in messages)
         chunk_id = stable('chunk', key, buyer['id'], progress.get('cursor', 0), checkpoint)
+        def save_progress(result):
+            self.repository.operational('buyer_sync', buyer['id'], result['state'])
+            def advance(row):
+                row['checkpoints'][buyer['id']] = checkpoint
+                row['buyer_stats'][buyer['id']] = result['progress']
+                row['processed_count'] = sum(p.get('messages_scanned',0) for p in row['buyer_stats'].values())
+                row['success_count'] = sum(p.get('relevant_messages',0) for p in row['buyer_stats'].values())
+                row['stage'] = 'Scanning outgoing messages'
+            self.repository.update_job(key, advance)
         def persist(db):
             existing = next((r for r in db['Import_Logs'] if r['id'] == chunk_id), None)
             if existing:
-                return existing['result']
+                restored=copy.deepcopy(existing['result'])
+                if self.repository.remote_operations:
+                    current=self.repository.operational('buyer_sync',buyer['id'])
+                    if current and current.get('last_scanned_message_id',0)>restored['state'].get('last_scanned_message_id',0):
+                        restored['state']=current
+                    save_progress(restored)
+                return restored
             counts = {name:0 for name in ('messages_scanned','relevant_messages','billing_messages','packing_messages','bills_created','items_created','duplicates_skipped','unresolved_records')}
             before = {table:len(db[table]) for table in ('Buyer_Bills','Items','Review_Queue')}
             updated = copy.deepcopy(state)
@@ -223,17 +263,14 @@ class ManualJobs:
             cumulative['cursor'] = checkpoint
             add(db, 'Import_Logs', id=chunk_id, job_id=key, buyer_id=buyer['id'], result={'progress':cumulative,'state':updated})
             get(db,'Buyers',buyer['id']).update(**{k:v for k,v in updated.items() if k!='id'})
-            return {'progress':cumulative,'state':updated}
+            result = {'progress':cumulative,'state':updated}
+            if self.repository.remote_operations:
+                save_progress(result)
+            return result
         result = self.repository.mutate(persist)
-        # Business writes first, SQLite authority second. Replay is safe if this step was interrupted.
-        self.repository.operational('buyer_sync', buyer['id'], result['state'])
-        def advance(row):
-            row['checkpoints'][buyer['id']] = checkpoint
-            row['buyer_stats'][buyer['id']] = result['progress']
-            row['processed_count'] = sum(p.get('messages_scanned',0) for p in row['buyer_stats'].values())
-            row['success_count'] = sum(p.get('relevant_messages',0) for p in row['buyer_stats'].values())
-            row['stage'] = 'Scanning outgoing messages'
-        self.repository.update_job(key, advance)
+        if not self.repository.remote_operations:
+            # Demo/local adapter keeps its existing SQLite checkpoint boundary.
+            save_progress(result)
         return result['progress'], result['state']
 
     def finish_buyer(self, job, buyer, state, progress, status, started, error=None):
@@ -260,8 +297,9 @@ class ManualJobs:
                 row.update(history)
             else:
                 add(db,'Buyer_Import_History',id=key,**history)
-        self.repository.mutate(persist)
-        self.repository.operational('buyer_sync',buyer['id'],state)
+            if self.repository.remote_operations:
+                self.repository.operational('buyer_sync',buyer['id'],state)
+                self.repository.update_job(job['id'],finish)
         def finish(row):
             row['buyer_stats'][buyer['id']]=progress
             row['buyer_status'][buyer['id']] = status
@@ -275,7 +313,10 @@ class ManualJobs:
                 if buyer['id'] not in row['failed_buyers']:
                     row['failed_buyers'].append(buyer['id'])
                 row['errors'].append({'at':now(), 'buyer_id':buyer['id'], 'message':error})
-        self.repository.update_job(job['id'],finish)
+        self.repository.mutate(persist)
+        if not self.repository.remote_operations:
+            self.repository.operational('buyer_sync',buyer['id'],state)
+            self.repository.update_job(job['id'],finish)
 
     async def run(self, key):
         from telethon.errors import FloodWaitError
@@ -309,7 +350,13 @@ class ManualJobs:
                 try:
                     if client:
                         from telethon.tl.types import User
-                        entity = await client.get_entity(int(buyer['telegram_user_id']))
+                        try:
+                            entity = await client.get_entity(int(buyer['telegram_user_id']))
+                        except ValueError:
+                            # A free host may have restored an older session seed without the entity cache.
+                            # Dialog metadata fills the ID/access-hash cache without importing personal messages.
+                            await client.get_dialogs()
+                            entity = await client.get_entity(int(buyer['telegram_user_id']))
                         if not isinstance(entity,User) or getattr(entity,'bot',False) or getattr(entity,'is_self',False):
                             raise ValueError('Selected conversation is not a private buyer')
                     cursor = job['checkpoints'].get(buyer_id, state['last_scanned_message_id'] if job['job_type']=='incremental' else 0)
