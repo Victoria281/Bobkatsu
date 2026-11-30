@@ -57,6 +57,9 @@ def apply_record_edits(db,buyer_id,body):
         if action['kind']=='reclassify_billing':
             move_to_billing(db,row)
             row['revision']+=1
+        elif action['kind']=='keep_cf_open':
+            from .packing import keep_cf_review_open
+            keep_cf_review_open(db,row)
         elif action['kind']=='collect':
             result=receive_packing(db,row['id'],action['item_ids'],action['item_revisions'],action['unitemized_bill_ids'])
         else:

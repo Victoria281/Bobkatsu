@@ -1,0 +1,34 @@
+import {test,expect} from '@playwright/test';
+
+test('global incoming reopens receipts across buyers and arrived releases them without receiving',async({page})=>{
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ const login=page.waitForResponse(r=>r.url().endsWith('/api/auth/login'));
+ await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ const {csrf}=await (await login).json();
+ await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
+ const before=(await (await page.request.get('/api/data')).json()).tables;
+ const item=before.Items.find((i:any)=>i.allocations.pending>0);
+ const bill=before.Master_Bills.find((b:any)=>b.id===item.master_bill_id);
+ const received=await page.request.post('/api/items/allocate',{headers:{'X-CSRF-Token':csrf},data:{item_ids:[item.id],to_status:'received',from_status:'pending',revisions:{[item.id]:item.revision}}});
+ expect(received.ok()).toBe(true);
+ await page.getByRole('button',{name:'Settings',exact:true}).click();
+ await page.getByLabel('Hashtag or exact order name').fill(bill.bill_name);
+ await page.getByRole('button',{name:'Preview affected buyers'}).click();
+ await expect(page.getByText('received units and',{exact:false})).toBeVisible();
+ await page.getByRole('button',{name:'Mark Incoming for all buyers'}).click();
+ await expect(page.getByRole('status').filter({hasText:'received units reopened'})).toBeVisible();
+ const after=(await (await page.request.get('/api/data')).json()).tables;
+ const updated=after.Items.find((i:any)=>i.id===item.id);
+ expect(updated.allocations.received).toBe(0);
+ expect(updated.allocations.pending).toBeGreaterThan(0);
+ expect(after.Settings.find((s:any)=>s.setting_key==='order_arrival').setting_value.status).toBe('incoming');
+ await page.getByRole('button',{name:'Preview affected buyers'}).click();
+ await page.getByRole('button',{name:'Release Incoming hold'}).click();
+ await expect(page.getByRole('status').filter({hasText:'Incoming hold released'})).toBeVisible();
+ const arrived=(await (await page.request.get('/api/data')).json()).tables;
+ expect(arrived.Items.find((i:any)=>i.id===item.id).allocations.received).toBe(0);
+ await page.setViewportSize({width:390,height:844});
+ await expect(page.getByLabel('Hashtag or exact order name')).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+});

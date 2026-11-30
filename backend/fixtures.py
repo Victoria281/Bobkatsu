@@ -32,7 +32,7 @@ def seed():
             quantity = 8 if product == 'p3' else 2 + (i % 3)
             item = add(db, 'Items', buyer_id=buyer['id'], buyer_bill_id=bbid, master_bill_id=bill, product_id=product, item_name=name,
                        variation=variation, ordered_quantity=quantity, unit_price=price, line_total=quantity*price,
-                       currency='SGD', allocations={'pending': quantity}, verified=False, notes='', source_message_id=f'src-{bbid}')
+                       currency='SGD', allocations={'pending': quantity},arrived_quantity=quantity,secured_quantity=quantity, verified=False, notes='', source_message_id=f'src-{bbid}')
             if i == 0 and product == 'p3':
                 transition(db, item, 'received', event_id='e1')
                 transition(db, item, 'missing', 1, 'received', notes='Buyer reported one photocard missing after collection.')

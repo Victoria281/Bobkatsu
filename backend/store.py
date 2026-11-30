@@ -18,7 +18,7 @@ TABLES = ['Buyers', 'Buyer_Aliases', 'Master_Bills', 'Buyer_Bills', 'Products', 
           'Quantity_Allocations', 'Packing_Notifications', 'Packing_Links', 'Collection_Events',
           'Status_History', 'Discrepancies', 'Refunds', 'Mailing', 'Mailing_Items', 'Images',
           'Image_Links', 'Source_Messages', 'Spreadsheet_Sources', 'Import_Logs', 'Settings', 'Review_Queue', 'Buyer_Import_History',
-          'Remote_Operations', 'Write_Receipts', 'MMU_Batches', 'MMU_Buyers', 'Buyer_Followups']
+          'Remote_Operations', 'Write_Receipts', 'MMU_Batches', 'MMU_Buyers', 'Buyer_Followups','Receipt_Assumptions']
 
 
 def empty():

@@ -2,7 +2,7 @@ import {describe,it,expect} from 'vitest';
 import {buyerMatches,eligible,quantity,outstanding,Item,buyerFlags,followupHeld,Tables} from './model';
 import {buyerDirectory} from './buyerDirectory';
 import {buyerReviewed} from './BuyerRecordEditor';
-const item={id:'i',item_name:'Photocard',buyer_id:'1',master_bill_id:'b',ordered_quantity:10,unit_price:3,line_total:30,allocations:{received:7,missing:1,waiting_for_mailing:2}} as Item;
+const item={id:'i',item_name:'Photocard',buyer_id:'1',master_bill_id:'b',ordered_quantity:10,arrived_quantity:10,secured_quantity:10,unit_price:3,line_total:30,allocations:{received:7,missing:1,waiting_for_mailing:2}} as Item;
 describe('reconciliation selectors',()=>{
  it('quick receive excludes missing and received quantities',()=>{expect(eligible(item)).toBe(2)});
  it('retains full ordered quantity and separate outcomes',()=>{expect(quantity([item])).toBe(10);expect(quantity([item],'received')).toBe(7);expect(outstanding([item])).toBe(3)});
@@ -28,7 +28,7 @@ describe('buyer directory',()=>{
  it('excludes held and already packed quantities, and tags open reports',()=>{
   const [alyssa,sarah]=buyerDirectory({...tables,
    Buyer_Followups:[{id:'f',buyer_id:'1',kind:'mail_order',status:'pending',item_ids:['i']}],
-   Discrepancies:[{id:'d',buyer_id:'2',status:'open',priority:'informed',reference:'#replacement'}],
+   Discrepancies:[{id:'d',buyer_id:'2',status:'open',priority:'informed',reference:'#replacement',arrived_quantity:1,secured_quantity:1}],
   }).buyers;
   expect(alyssa.tags.has('Follow up')).toBe(true);
   expect(alyssa.packingReferences.size).toBe(0);

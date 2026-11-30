@@ -21,6 +21,25 @@ def inbox(system,username='temporary_person',**values):
     assert response.status_code==200,response.text
     return response.json()
 
+def test_refund_batch_is_atomic_replayable_and_can_split_mixed_case(system):
+    repo,client,headers,_=system
+    def prepare(db):
+        return [add(db,'Buyer_Followups',buyer_id='101',kind='refund',status='pending',description=description,notes='Original source evidence',amount=None,item_ids=[]) for description in ['Old refund','CF23 plus older refund']]
+    rows=repo.mutate(prepare)
+    body={'request_id':'refund-test','entries':[{'id':rows[0]['id'],'revision':1,'status':'completed','notes':'Admin marked refunded'}, {'id':rows[1]['id'],'revision':0,'status':'pending','description':'CF23 portion still open','notes':'Old portion refunded'}]}
+    before=repo.snapshot()
+    assert client.post('/api/buyer-followups/batch',headers=headers,json=body).status_code==409
+    assert repo.snapshot()==before
+    body['entries'][1]['revision']=1
+    response=client.post('/api/buyer-followups/batch',headers=headers,json=body)
+    assert response.status_code==200,response.text
+    assert get(repo.snapshot(),'Buyer_Followups',rows[0]['id'])['status']=='completed'
+    assert get(repo.snapshot(),'Buyer_Followups',rows[1]['id'])['description']=='CF23 portion still open'
+    assert get(repo.snapshot(),'Buyer_Followups',rows[0]['id'])['amount'] is None
+    saved=repo.snapshot()
+    assert client.post('/api/buyer-followups/batch',headers=headers,json=body).json()['replayed']
+    assert repo.snapshot()==saved
+
 def test_temp_report_photo_registration_and_existing_username_reuse(system):
     repo,client,headers,importer=system;image=repo.snapshot()['Images'][0]
     result=inbox(system,image_ids=[image['id']]);buyer=result['buyer'];report=result['report']

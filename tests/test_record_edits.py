@@ -31,6 +31,43 @@ def system(tmp_path,monkeypatch):
 def stage(row,kind='delete_packing',**kwargs):
     return {'kind':kind,'id':row['id'],'revision':row['revision'],**kwargs}
 
+def test_multi_buyer_batch_is_atomic_and_idempotent(system):
+    repo,client,headers,_=system
+    other=repo.mutate(lambda db:add(db,'Packing_Notifications',buyer_id='102',original_message='False detection'))
+    mine=next(r for r in repo.snapshot()['Packing_Notifications'] if r['buyer_id']=='101')
+    entries=[{'buyer_id':'101','request_id':'first','actions':[stage(mine)]},
+             {'buyer_id':'102','request_id':'second','actions':[{**stage(other),'revision':0}]}]
+    before=repo.snapshot()
+    assert client.post('/api/buyer-record-edits/batch',headers=headers,json={'entries':entries}).status_code==409
+    assert repo.snapshot()==before
+    entries[1]['actions']=[stage(other)]
+    response=client.post('/api/buyer-record-edits/batch',headers=headers,json={'entries':entries})
+    assert response.status_code==200,response.text
+    assert all(row.get('dismissed') for row in repo.snapshot()['Packing_Notifications'])
+    saved=repo.snapshot()
+    assert all(r['replayed'] for r in client.post('/api/buyer-record-edits/batch',headers=headers,json={'entries':entries}).json())
+    assert repo.snapshot()==saved
+
+def test_excluded_cf_review_stays_open_without_undoing_other_receipts(system):
+    repo,client,headers,_=system
+    def prepare(db):
+        p=next(p for p in db['Packing_Notifications'] if p['buyer_id']=='101')
+        p.update(original_message='Will be packing: CF23 and old stock',handling_status='handled',handled_item_ids=['item'],received_quantity=2,receipt_history_ids=['history'])
+        add(db,'Packing_Links',id='cf-link',packing_notification_id=p['id'],original_reference='#CF23')
+        add(db,'Packing_Links',id='stock-link',packing_notification_id=p['id'],original_reference='#old')
+        for source in ['cf-link','stock-link']:
+            add(db,'Review_Queue',source_id=source,kind='packing',status='resolved',resolution='Orders explicitly selected and collection confirmed',resolved_at='today')
+        return p
+    p=repo.mutate(prepare);before=repo.snapshot()
+    response=client.post('/api/buyer-record-edits/batch',headers=headers,json={'entries':[{'buyer_id':'101','request_id':'keep-cf','actions':[stage(p,'keep_cf_open')]}]})
+    assert response.status_code==200,response.text
+    after=repo.snapshot()
+    assert after['Items']==before['Items'] and after['Status_History']==before['Status_History']
+    updated=get(after,'Packing_Notifications',p['id'])
+    assert updated['handling_status'] is None and updated['received_quantity']==2 and updated['receipt_history_ids']==['history']
+    assert next(r for r in after['Review_Queue'] if r.get('source_id')=='cf-link')['status']=='open'
+    assert next(r for r in after['Review_Queue'] if r.get('source_id')=='stock-link')['status']=='resolved'
+
 def test_bulk_deletion_one_mutation_and_replay_is_safe(system):
     repo,client,headers,_=system
     repo.mutate(lambda db:[add(db,'Packing_Notifications',buyer_id='101',original_message='False detected message '+str(i),message_date='2026-01-01') for i in range(4)])

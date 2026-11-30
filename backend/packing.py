@@ -2,6 +2,25 @@
 from .domain import ELIGIBLE, get, now, transition
 
 
+def keep_cf_review_open(db,packing):
+    """Keep excluded CF23 references actionable after other orders were received."""
+    import re
+    cf=lambda text:bool(re.search(r'\bcf\s*23',text or '',re.I))
+    links={l['id'] for l in db['Packing_Links'] if l['packing_notification_id']==packing['id'] and cf(l.get('original_reference'))}
+    if not links and not cf(packing.get('original_message','')):
+        raise ValueError('This packing message has no CF23 reference to keep open')
+    if packing.get('handling_status')!='handled':
+        raise ValueError('This packing message is already open')
+    packing.update(handling_status=None,revision=packing['revision']+1)
+    reopened=[]
+    for review in db['Review_Queue']:
+        if review.get('kind')=='packing' and review.get('source_id') in links|{packing['id']} and review.get('status')=='resolved' and review.get('resolution')=='Orders explicitly selected and collection confirmed':
+            review.update(status='open',revision=review['revision']+1)
+            review.pop('resolution',None);review.pop('resolved_at',None)
+            reopened.append(review['id'])
+    return reopened
+
+
 def receive_packing(db,key,item_ids,revisions,unitemized_bill_ids=()):
     packing=get(db,'Packing_Notifications',key)
     if packing.get('dismissed'):
@@ -18,6 +37,9 @@ def receive_packing(db,key,item_ids,revisions,unitemized_bill_ids=()):
     old_orders=[]
     for bill_id in unitemized:
         bill=get(db,'Master_Bills',bill_id)
+        from .order_arrivals import incoming
+        if incoming(db,bill_id):
+            raise ValueError('This order is Incoming. Mark it Arrived in Settings before receiving it.')
         orders=[b for b in db['Buyer_Bills'] if b['master_bill_id']==bill_id and b['buyer_id']==packing['buyer_id'] and not b.get('dismissed')]
         if bill.get('dismissed') or not orders:
             raise ValueError('Select orders belonging to this packing message’s buyer')

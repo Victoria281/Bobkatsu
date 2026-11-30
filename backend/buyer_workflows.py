@@ -73,11 +73,26 @@ def merge_temporary(db,source_id,target_id):
     return {'buyer':target,'moved':moved}
 
 def followup_hold(db,item):
+    from .order_arrivals import incoming
+    if incoming(db,item['master_bill_id']):return True
     return any(f['buyer_id']==item['buyer_id'] and f['status'] in ('pending','in_progress') and
         (item['id'] in f.get('item_ids',[]) or f.get('whole_order') and f.get('master_bill_id')==item['master_bill_id'])
         for f in db['Buyer_Followups'])
 
+def held_quantity(db,item):
+    from .order_arrivals import incoming
+    if incoming(db,item['master_bill_id']):return item['ordered_quantity']
+    held=0
+    for f in db['Buyer_Followups']:
+        if f['buyer_id']!=item['buyer_id'] or f['status'] not in ('pending','in_progress'):continue
+        quantities=f.get('item_quantities',[])
+        if quantities:held+=sum(q['quantity'] for q in quantities if q['item_id']==item['id'])
+        elif item['id'] in f.get('item_ids',[]) or f.get('whole_order') and f.get('master_bill_id')==item['master_bill_id']:held+=item['ordered_quantity']
+    return min(held,item['ordered_quantity'])
+
 def order_hold(db,buyer_id,bill_id):
+    from .order_arrivals import incoming
+    if incoming(db,bill_id):return True
     return any(f['buyer_id']==buyer_id and f['status'] in ('pending','in_progress') and f.get('whole_order') and f.get('master_bill_id')==bill_id for f in db['Buyer_Followups'])
 
 def report_hold(db,report):
@@ -96,9 +111,14 @@ def save_followup(db,buyer,body):
     matches=[m for m in db['Master_Bills'] if m['id'] in own and normalize(reference).lstrip('#') in {normalize(v).lstrip('#') for v in [m['bill_name'],*m.get('hashtags',[]),*m.get('aliases',[])]}] if reference else []
     if body['whole_order'] and len(matches)!=1:
         raise ValueError('Select an unambiguous order reference to flag the whole order')
-    row=add(db,'Buyer_Followups',buyer_id=buyer['id'],item_ids=ids,reference=reference,
+    quantities=body.get('item_quantities',[])
+    if len({q['item_id'] for q in quantities})!=len(quantities):raise ValueError('Select each follow-up item once')
+    for q in quantities:
+        item=get(db,'Items',q['item_id'])
+        if q['item_id'] not in ids or q['quantity']<1 or q['quantity']>item['ordered_quantity']:raise ValueError('Follow-up quantities must belong to selected items and fit the order')
+    row=add(db,'Buyer_Followups',buyer_id=buyer['id'],item_ids=ids,item_quantities=quantities,reference=reference,
         master_bill_id=matches[0]['id'] if len(matches)==1 else None,whole_order=body['whole_order'],
         tracker_title=body.get('tracker_title','').strip(), description=body['description'].strip(),kind=body['kind'],status='pending',
-        amount=body['amount'],notes=body['notes'],created_on=now())
+        amount=body['amount'],notes=body['notes'],created_on=now(),dispatch_status='planned' if body['kind']=='mail_order' else None)
     add(db,'Import_Logs',job_type='buyer_followup',buyer_id=buyer['id'],followup_id=row['id'],completed_at=now())
     return row

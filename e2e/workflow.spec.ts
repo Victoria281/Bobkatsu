@@ -219,8 +219,9 @@ test('MMU roster opens packing tab, generates a partial message and tracks packe
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  const nav=page.locator('aside nav');
- await expect(nav.getByRole('button')).toHaveText(['Dashboard','Buyers','MMU','Refunds','Buyer submissions','Telegram Import','Spreadsheet Sources','Settings']);
+ await expect(nav.getByRole('button')).toHaveText(['Dashboard','Buyers','MMU','Follow up','Buyer submissions','Telegram Import','Spreadsheet Sources','Settings']);
  await nav.getByRole('button',{name:'MMU',exact:true}).click();
+ if(!await page.getByLabel('MMU name',{exact:true}).isVisible())await page.getByText('Create MMU buyer list',{exact:true}).click();
  await page.getByLabel('MMU name',{exact:true}).fill('December test MMU');
  await page.getByLabel('Buyer names or usernames',{exact:true}).fill('@qye1dhds\nJasmine Lim\nNot a real buyer');
  await page.getByRole('button',{name:'Create buyer table',exact:true}).click();
@@ -237,8 +238,14 @@ test('MMU roster opens packing tab, generates a partial message and tracks packe
  await expect(page.locator('.urgent-pack')).toContainText('Urgent badge replacement');
  await expect(page.locator('.urgent-pack img')).toBeVisible();
  const urgent=page.getByRole('checkbox',{name:'Pack missing report Urgent badge replacement',exact:true});
+ const replacement=page.locator('.urgent-pack>.padded').filter({hasText:'Urgent badge replacement'});
+ await replacement.locator('summary').click();
+ await replacement.getByLabel('Replacement arrived quantity',{exact:true}).fill('1');
+ await replacement.getByLabel('Replacement secured quantity',{exact:true}).fill('1');
+ await replacement.getByRole('button',{name:'Save replacement availability',exact:true}).click();
  await urgent.check();
  const qty=page.getByRole('spinbutton',{name:'Pack quantity Unsleep tote bag',exact:true});
+ if(!await qty.isVisible())await page.locator('details.mmu-order').filter({has:page.locator('input[aria-label="Pack quantity Unsleep tote bag"]')}).locator('summary').first().click();
  await expect(qty).toBeVisible();
  await qty.fill('1');
  const message=page.getByRole('textbox',{name:'Generated packing message',exact:true});
@@ -303,35 +310,43 @@ test('mobile missing-report tab creates a not-imported buyer and reuses it for l
  await expect(page.locator('body')).toHaveJSProperty('scrollWidth',390);
 });
 
-test('Refunds page flags selected items for mail order and supports typed refund follow-ups',async({page})=>{
+test('Follow up contains refund requests and missing reports without mail orders',async({page})=>{
  await page.goto('/');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
- await page.locator('aside').getByRole('button',{name:'Refunds',exact:true}).click();
- await page.getByRole('tab',{name:'Mail orders',exact:true}).click();
- await page.getByText('Add mail order follow-up',{exact:true}).click();
- await page.getByLabel('Buyer username',{exact:true}).fill('qye1dhds');
- await page.getByText('Or select purchased items (0 selected)',{exact:true}).click();
- await page.getByRole('checkbox',{name:'Follow up item Unsleep tote bag',exact:true}).check();
- await page.getByLabel('Type the item / follow-up',{exact:true}).fill('CF23 changed to mail order');
- await page.getByRole('button',{name:'Add follow-up',exact:true}).click();
- await expect(page.getByRole('status')).toContainText('Buyer flagged for mail order');
- await expect(page.locator('.followup-card')).toContainText('CF23 changed to mail order');
- await page.screenshot({path:'data/qa-refund-mailing-followups.png',fullPage:true});
- await page.getByRole('tab',{name:'Pending refunds',exact:true}).click();
+ await page.locator('aside').getByRole('button',{name:'Follow up',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Follow up',exact:true})).toBeVisible();
+ await expect(page.getByRole('tab',{name:'Mail orders',exact:true})).toHaveCount(0);
  await page.getByText('Add refund follow-up',{exact:true}).click();
+ await page.getByLabel('Buyer username',{exact:true}).fill('qye1dhds');
  await page.getByLabel('Type the item / follow-up',{exact:true}).fill('Typed old badge refund');
  await page.getByLabel('Amount (optional)',{exact:true}).fill('6');
  await page.getByRole('button',{name:'Add follow-up',exact:true}).click();
- await expect(page.locator('.followup-card')).toContainText('Typed old badge refund');
- await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
- await page.getByText('Alyssa Tan',{exact:true}).click();
- await expect(page.locator('.buyer-flags').filter({hasText:'Mail order'})).toBeVisible();
- await page.getByRole('tab',{name:'Pack for MMU',exact:true}).click();
- await page.getByRole('button',{name:'New packing draft',exact:true}).click();
- await expect(page.getByRole('spinbutton',{name:'Pack quantity Unsleep tote bag',exact:true})).toHaveCount(0);
+ await expect(page.locator('.followup-card').filter({hasText:'Typed old badge refund'})).toBeVisible();
+ await page.getByRole('tab',{name:'Missing-item reports',exact:true}).click();
+ await page.getByRole('button',{name:'Add missing-item report',exact:true}).click();
+ await page.getByLabel('Username without @',{exact:true}).fill('followup_claim_buyer');
+ await page.getByRole('button',{name:'Continue to report',exact:true}).click();
+ await page.getByLabel('Description',{exact:true}).fill('Missing keychain reported from Follow up');
+ await page.getByRole('button',{name:'Add missing report',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Added',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Back to missing-item reports',exact:true}).first().click();
+ await expect(page.locator('.missing-note').filter({hasText:'Missing keychain reported from Follow up'})).toBeVisible();
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });
 
 test('temporary buyer reports can be linked to the correct imported buyer',async({page})=>{
  await page.goto('/');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
+ // The merge target must have a completed import; seed buyers start unimported.
+ const session=await (await page.request.get('/api/auth/session')).json();
+ const headers={'X-CSRF-Token':session.csrf};
+ const initial=await (await page.request.get('/api/data')).json();
+ if(initial.tables.Buyers.find((b:any)=>b.id==='101').historical_import_status!=='imported'){
+  expect((await page.request.patch('/api/sync/buyers/101',{headers,data:{approval_status:'approved'}})).ok()).toBe(true);
+  expect((await page.request.post('/api/imports',{headers,data:{buyer_ids:['101']}})).ok()).toBe(true);
+ }
+ await expect.poll(async()=>{const data=await (await page.request.get('/api/data')).json();return data.tables.Buyers.find((b:any)=>b.id==='101').historical_import_status}).toBe('imported');
+ await page.reload();
  await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
  await page.getByText('mobile_claim_buyer',{exact:true}).click();
  await page.locator('.temporary-link>summary').click();
@@ -397,10 +412,10 @@ test('report wizard identifies multiple purchased items by hashtag on mobile',as
  await expect(page.getByRole('status')).toContainText('3 missing-item reports saved');
  await page.getByRole('button',{name:'Visit buyer · Order handling',exact:true}).click();
  const notes=page.locator('.missing-reports .missing-note');
- const acrylic=notes.filter({hasText:'Acrylic stand'});
+ const acrylic=notes.filter({has:page.locator('p').filter({hasText:'Acrylic stand'})}).last();
  await expect(acrylic).toContainText('#thaibookfair');
  await expect(acrylic.locator('img')).toBeVisible();
- const tote=notes.filter({hasText:'Unsleep tote bag'});
+ const tote=notes.filter({has:page.locator('p').filter({hasText:'Unsleep tote bag'})}).last();
  await expect(tote).toContainText('#unsleep');
  await expect(tote.locator('img')).toBeVisible();
 });
@@ -541,7 +556,7 @@ test('buyer directory combines an MMU roster with packing references and persist
  await expect(alyssa.locator('.buyer-flags')).toContainText('Follow up');
  await page.getByRole('combobox',{name:'Tag',exact:true}).selectOption('Follow up');
  await expect(rows).toHaveCount(1);
- await page.getByRole('combobox',{name:'Order or hashtag to pack',exact:true}).selectOption({label:'#thaibookfair'});
+ await page.getByRole('combobox',{name:'Order or hashtag',exact:true}).selectOption({label:'#thaibookfair'});
  await expect(alyssa).toBeVisible();
  await alyssa.getByRole('button',{name:'Pack for MMU'}).click();
  await expect(page.getByRole('tab',{name:'Pack for MMU'})).toHaveAttribute('aria-selected','true');

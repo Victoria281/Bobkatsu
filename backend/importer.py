@@ -18,7 +18,7 @@ def packing_candidates(db, buyer_id, reference):
             {normalize(x) for x in [r['bill_name'], *r.get('hashtags', []), *r.get('aliases', [])]}]
 
 
-def ingest(db, buyer_id, message_id, text, links=(), date=None, outgoing=True):
+def ingest(db, buyer_id, message_id, text, links=(), date=None, outgoing=True, billing_only=False):
     if not outgoing:
         return 'ignored'
     buyer = get(db, 'Buyers', buyer_id)
@@ -37,6 +37,8 @@ def ingest(db, buyer_id, message_id, text, links=(), date=None, outgoing=True):
         recover_bill_names(db,buyer_id)
         return 'duplicate'
     parsed = parse_message(text, links)
+    if billing_only and parsed['kind']!='billing':
+        return 'ignored'
     if parsed['kind'] == 'ignore':
         return 'ignored'
     source = add(db, 'Source_Messages', id=key, buyer_id=buyer_id, telegram_chat_id=buyer['telegram_user_id'],
@@ -149,7 +151,7 @@ class SpreadsheetReader:
                     service = self.service
                     meta = retry(lambda: service.get(spreadsheetId=spreadsheet_id).execute())
                     names = [s['properties']['title'] for s in meta['sheets']]
-                    values = retry(lambda: service.values().batchGet(spreadsheetId=spreadsheet_id, ranges=["'" + n.replace("'", "''") + "'" for n in names]).execute())
+                    values = retry(lambda: service.values().batchGet(spreadsheetId=spreadsheet_id, ranges=["'" + n.replace("'", "''") + "'" for n in names], valueRenderOption='UNFORMATTED_VALUE').execute())
                     result = {name: value.get('values', []) for name, value in zip(names, values['valueRanges'])}
                 except Exception as exc:
                     status=getattr(getattr(exc,'resp',None),'status',None)
@@ -182,11 +184,33 @@ class SpreadsheetReader:
         except Exception as exc:
             def failed(db):
                 row=get(db,'Spreadsheet_Sources',source_id)
-                message=str(exc) if isinstance(exc,ValueError) else 'Spreadsheet extraction failed. Check source access and column mapping.'
+                message=row.get('mapping_review_notes') or (str(exc) if isinstance(exc,ValueError) else 'Spreadsheet extraction failed. Check source access and column mapping.')
                 row.update(import_status='failed',error_message=message)
                 review(db,message,source_id,'spreadsheet')
             self.repository.mutate(failed)
             raise
+
+    def configure_source(self, source_id, mapping):
+        """Validate and save a source mapping without creating purchased items."""
+        report = self.import_source(source_id, mapping, preview=True)
+        def save(db):
+            source = get(db, 'Spreadsheet_Sources', source_id)
+            if source.get('dismissed'):
+                raise ValueError('This source was removed')
+            source.update(mapping_configuration=mapping, access_status='accessible',
+                          mapping_configured_at=now(), error_message='')
+            source.setdefault('batch_mappings', {})[mapping.get('batch_identifier') or 'default'] = mapping
+            if source.get('import_status') != 'imported':
+                source['import_status'] = 'configured'
+            return {'source_id': source_id, 'saved': True, 'preview': report}
+        return self.repository.mutate(save)
+
+    def annotate_source(self, source_id, note):
+        def save(db):
+            source = get(db, 'Spreadsheet_Sources', source_id)
+            source.update(mapping_review_notes=note, mapping_reviewed_at=now(), error_message=note)
+            return {'source_id': source_id, 'saved': True}
+        return self.repository.mutate(save)
 
     def import_source(self, source_id, mapping, preview=False, buyer_ids=None):
         source = get(self.repository.snapshot(), 'Spreadsheet_Sources', source_id)

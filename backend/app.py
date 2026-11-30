@@ -124,6 +124,12 @@ def health():
             'operational_storage': 'google_sheets' if repo.remote_operations else 'local_demo'}
 
 
+@app.get('/api/version')
+def version():
+    return {'commit':os.getenv('RENDER_GIT_COMMIT') or os.getenv('APP_COMMIT','local'),
+            'telegram_import_mode':'billing_only','packing_workflow':'mmu_v2'}
+
+
 @app.get('/api/data')
 def data(auth=Depends(admin)):
     from .message_removal import visible_tables
@@ -218,6 +224,8 @@ def undo_batch(body: UndoBatch, auth=Depends(admin)):
 
 @app.post('/api/items/allocate')
 def allocate(body: Allocation, auth=Depends(admin)):
+    if body.from_status=='assumed_received' or body.to_status=='assumed_received':
+        raise ValueError('Use the Assumed received section to stage, confirm or reject receipt assumptions with their evidence.')
     def operation(db):
         return [transition(db, get(db, 'Items', key), body.to_status, body.quantity, body.from_status,
                            body.collection_event_id, body.notes, body.revisions.get(key)) for key in dict.fromkeys(body.item_ids)]
@@ -235,6 +243,10 @@ class _RuntimeService:
 
 from .sync_routes import create_router
 app.include_router(create_router(_RuntimeService('repo'), _RuntimeService('importer'), _RuntimeService('reader'), admin))
+from .order_arrival_routes import create_router as arrival_router
+app.include_router(arrival_router(_RuntimeService('repo'), admin))
+from .fulfilment_routes import create_router as fulfilment_router
+app.include_router(fulfilment_router(_RuntimeService('repo'),admin))
 from .mmu_routes import create_router as create_mmu_router
 app.include_router(create_mmu_router(_RuntimeService('repo'),admin))
 from .buyer_workflow_routes import create_router as create_buyer_workflow_router
@@ -616,6 +628,15 @@ class Mapping(Strict):
     mapping: dict
 
 
+class SourceReviewNote(Strict):
+    note: str = Field(min_length=1, max_length=3000)
+
+
+@app.patch('/api/sources/{key}/review-note')
+def source_review_note(key: str, body: SourceReviewNote, auth=Depends(admin)):
+    return reader.annotate_source(key, body.note)
+
+
 class MappingTemplate(Strict):
     name: str = Field(min_length=1, max_length=200)
     mapping: dict
@@ -641,8 +662,10 @@ def tabs(key: str, auth=Depends(admin)):
 
 @app.post('/api/sources/{key}/{action}')
 def source_action(key: str, action: str, body: Mapping, auth=Depends(admin)):
-    if action not in ('preview', 'import'):
+    if action not in ('preview', 'import', 'configure'):
         raise ValueError('Unknown source action')
+    if action == 'configure':
+        return reader.configure_source(key, body.mapping)
     return reader.import_source(key, body.mapping, preview=action == 'preview')
 
 

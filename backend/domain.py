@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from uuid import uuid4
 
-STATES = ['pending', 'packing_announced', 'packed', 'received', 'missing', 'pending_refund', 'refunded', 'waiting_for_mailing', 'mailed', 'cancelled']
+STATES = ['pending', 'packing_announced', 'packed', 'received', 'assumed_received', 'missing', 'pending_refund', 'refunded', 'waiting_for_mailing', 'mailed', 'cancelled']
 for configured in os.getenv('CUSTOM_STATUSES', '').split(','):
     if configured.strip():
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,39}', configured.strip()):
@@ -57,6 +57,10 @@ def transition(db, item, to_status, quantity=None, from_status=None, event_id=No
         raise ValueError('Item changed. Refresh and try again.')
     if to_status not in STATES:
         raise ValueError('Unknown status')
+    if to_status in ('packing_announced','packed','received','mailed'):
+        from .order_arrivals import incoming
+        if incoming(db,item['master_bill_id']):
+            raise ValueError('This order is Incoming. Mark its hashtag or order name Arrived in Settings before packing or receiving it.')
     if event_id:
         event = get(db, 'Collection_Events', event_id)
         if not event['active']:
@@ -90,6 +94,8 @@ def transition(db, item, to_status, quantity=None, from_status=None, event_id=No
 
 def undo(db, key):
     history = get(db, 'Status_History', key)
+    if history.get('assumption_id'):
+        raise ValueError('Review or reject receipt assumptions in the Assumed received section so the quantity audit remains consistent.')
     item = get(db, 'Items', history['item_id'])
     if history.get('undone') or item['allocations'] != history.get('after') or item['revision'] != history.get('item_revision_after'):
         raise ValueError('Undo unavailable after subsequent allocation changes')

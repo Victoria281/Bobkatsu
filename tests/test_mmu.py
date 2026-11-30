@@ -66,6 +66,7 @@ def test_partial_message_draft_and_pack_persist_without_receiving(system):
 
 def test_full_order_message_is_a_single_heading(system):
     repo,client,headers=system;entry=batch(system)[0]
+    repo.mutate(lambda db:[i.update(allocations={'pending':i['ordered_quantity']}) for i in db['Items'] if i['buyer_id']=='101' and i['master_bill_id']=='b1'])
     items=[i for i in repo.snapshot()['Items'] if i['buyer_id']=='101' and i['master_bill_id']=='b1']
     body=payload(entry,[(i,sum(i['allocations'].get(s,0) for s in ['pending','packing_announced','packed','waiting_for_mailing'])) for i in items])
     message=client.post('/api/mmu/entries/'+entry['id']+'/preview',headers=headers,json=body).json()['message']
@@ -93,6 +94,8 @@ def test_missing_report_reference_photo_and_priority(system,reference):
     assert repo.snapshot()['Items']==before['Items']
     assert any(l['entity_id']==report['id'] and l['image_id']==image['id'] for l in repo.snapshot()['Image_Links'])
     entry=batch(system)[0];body=payload(entry,[]);body['report_ids']=[report['id']]
+    assert client.post('/api/mmu/entries/'+entry['id']+'/pack',headers=headers,json=body).status_code==409
+    assert client.patch('/api/missing-reports/'+report['id'],headers=headers,json={'arrived_quantity':1,'secured_quantity':1}).status_code==200
     assert client.post('/api/mmu/entries/'+entry['id']+'/pack',headers=headers,json=body).status_code==200
     assert get(repo.snapshot(),'Discrepancies',report['id'])['status']=='packed'
     assert get(repo.snapshot(),'MMU_Buyers',entry['id'])['message'].endswith('#thaibookfair (missing item)\n  - Badge never received × 1')
@@ -115,7 +118,7 @@ def test_old_order_packing_does_not_mark_collected(system):
     repo,client,headers=system
     def prepare(db):
         add(db,'Master_Bills',id='old-empty',bill_name='Old shipment',hashtags=[])
-        add(db,'Buyer_Bills',id='old-bb',buyer_id='101',master_bill_id='old-empty')
+        add(db,'Buyer_Bills',id='old-bb',buyer_id='101',master_bill_id='old-empty',arrival_confirmed=True,secured_confirmed=True)
     repo.mutate(prepare)
     entry=batch(system)[0];body=payload(entry,[]);body['unitemized_bill_ids']=['old-empty']
     assert client.post('/api/mmu/entries/'+entry['id']+'/pack',headers=headers,json=body).status_code==200

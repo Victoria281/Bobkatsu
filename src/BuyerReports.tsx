@@ -6,7 +6,7 @@ export {ReferenceOptions} from './ReportItemPicker';
 
 type DirectoryRow = Row & {directoryTags:string[]; lastChanged:number; mmuEntry?:Row;packingReference:string};
 
-export type BuyerFilters = {mmu:string;reference:string;tag:string;sort:string};
+export type BuyerFilters = {mmu:string;reference:string;tag:string;sort:string;packingStatus?:string};
 
 export function BuyersHub({db,renderTable,onChanged,onVisit,search,onSearch,filters,onFilter}:{
  db:Tables;renderTable:(buyers:DirectoryRow[])=>React.ReactNode;onChanged:()=>Promise<void>;
@@ -20,9 +20,16 @@ export function BuyersHub({db,renderTable,onChanged,onVisit,search,onSearch,filt
  const roster=new Map((db.MMU_Buyers||[]).filter(entry=>entry.batch_id===mmu&&entry.buyer_id).map(entry=>[entry.buyer_id,entry]));
  const tags=[...new Set([...manualBuyerTags,...directory.buyers.flatMap(entry=>[...entry.tags]),...(tag?[tag]:[])])];
  const rows=directory.buyers
-  .filter(entry=>buyerMatches(entry.buyer,search)&&(!mmu||roster.has(entry.buyer.id))&&(!reference||entry.packingReferences.has(reference))&&(!tag||entry.tags.has(tag)))
+  .filter(entry=>{
+   const key=search.trim().replace(/^#+/,'').toLowerCase(),target=reference||(entry.allReferences.has(key)?key:'');
+   const matching=buyerMatches(entry.buyer,search)||entry.allReferences.has(key);
+   const mmuEntries=(db.MMU_Buyers||[]).filter(e=>e.buyer_id===entry.buyer.id&&(!mmu||e.batch_id===mmu));
+   const relevant=(e:Row)=>!target||(e.selections||[]).some((s:Row)=>{const i=(db.Items||[]).find(i=>i.id===s.item_id);return i&&entry.matchingOrders.get(i.master_bill_id)&&[entry.matchingOrders.get(i.master_bill_id)!.bill_name,...(entry.matchingOrders.get(i.master_bill_id)!.hashtags||[]),...(entry.matchingOrders.get(i.master_bill_id)!.aliases||[])].some(v=>String(v).replace(/^#+/,'').toLowerCase()===target)})||(e.unitemized_bill_ids||[]).some((id:string)=>{const b=entry.matchingOrders.get(id);return b&&[b.bill_name,...(b.hashtags||[]),...(b.aliases||[])].some(v=>String(v).replace(/^#+/,'').toLowerCase()===target)});
+   const status=filters.packingStatus||'all';
+   return matching&&(!mmu||roster.has(entry.buyer.id))&&(!reference||entry.allReferences.has(reference))&&(!tag||entry.tags.has(tag))&&(status==='all'||status==='still'&&(target?entry.packingReferences.has(target):entry.packingReferences.size>0)||status==='packed'&&mmuEntries.some(e=>relevant(e)&&(e.status==='packed'||e.packed_selections?.length))||status==='sent'&&mmuEntries.some(e=>relevant(e)&&e.message_sent_at));
+  })
   .sort((a,b)=>(sort==='recent'?b.lastChanged-a.lastChanged:0)||a.buyer.display_name.localeCompare(b.buyer.display_name))
-  .map(({buyer,tags,lastChanged})=>({...buyer,directoryTags:[...tags],lastChanged,mmuEntry:roster.get(buyer.id),packingReference:reference}));
+  .map(({buyer,tags,lastChanged,matchingOrders,allReferences})=>{const target=reference||search.trim().replace(/^#+/,'').toLowerCase();return {...buyer,directoryTags:[...tags],lastChanged,mmuEntry:roster.get(buyer.id),packingReference:reference|| (allReferences.has(target)?target:''),matchingOrders:target?[...matchingOrders.values()].filter(b=>[b.bill_name,...(b.hashtags||[]),...(b.aliases||[])].some(v=>String(v).replace(/^#+/,'').toLowerCase()===target)):[]}});
  return <>
   <div className="buyer-tabs" role="tablist" aria-label="Buyers workspace">
    <button role="tab" aria-selected={tab==='buyers'} onClick={()=>setTab('buyers')}>Buyer list</button>
@@ -31,11 +38,12 @@ export function BuyersHub({db,renderTable,onChanged,onVisit,search,onSearch,filt
   {tab==='report'?<MissingInbox db={db} onChanged={onChanged} onVisit={id=>{setTab('buyers');onVisit(id)}} onBack={()=>setTab('buyers')}/>:<section className="panel">
    <div className="buyer-directory-filters">
     <label>MMU roster<select value={mmu} onChange={event=>onFilter({...filters,mmu:event.target.value})}><option value="">All buyers</option>{batches.map(batch=><option key={batch.id} value={batch.id}>{batch.name}</option>)}</select></label>
-    <label>Order or hashtag to pack<select value={reference} onChange={event=>onFilter({...filters,reference:event.target.value})}><option value="">All orders</option>{reference&&!directory.references.has(reference)&&<option value={reference}>{reference}</option>}{[...directory.references].sort((a,b)=>a[1].localeCompare(b[1])).map(([value,name])=><option key={value} value={value}>{name}</option>)}</select></label>
+    <label>Order or hashtag<select value={reference} onChange={event=>onFilter({...filters,reference:event.target.value})}><option value="">All billed orders and reports</option>{reference&&!directory.allReferences.has(reference)&&<option value={reference}>{reference}</option>}{[...directory.allReferences].sort((a,b)=>a[1].localeCompare(b[1])).map(([value,name])=><option key={value} value={value}>{name}</option>)}</select></label>
+    <label>Packing progress<select value={filters.packingStatus||'all'} onChange={e=>onFilter({...filters,packingStatus:e.target.value})}><option value="all">All billed buyers</option><option value="still">Still to pack · eligible now</option><option value="packed">Already packed</option><option value="sent">Message sent</option></select></label>
     <label>Tag<select value={tag} onChange={event=>onFilter({...filters,tag:event.target.value})}><option value="">All tags</option>{tags.map(name=><option key={name}>{name}</option>)}</select></label>
     <label>Sort by<select value={sort} onChange={event=>onFilter({...filters,sort:event.target.value})}><option value="recent">Last changed</option><option value="name">Buyer name</option></select></label>
    </div>
-   <div className="toolbar"><input aria-label="Search workspace" placeholder="Search buyers, usernames or aliases" value={search} onChange={event=>onSearch(event.target.value)}/><span>{rows.length} {rows.length===1?'buyer':'buyers'}</span></div>
+   <div className="toolbar"><input aria-label="Search workspace" placeholder="Search buyer or hashtag, e.g. CF23" value={search} onChange={event=>onSearch(event.target.value)}/><span>{rows.length} {rows.length===1?'buyer':'buyers'}</span></div>
    {reference&&<p className="buyer-packing-hint muted">Confirm which matching items have arrived before packing.</p>}
    {renderTable(rows)}
   </section>}

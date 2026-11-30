@@ -2,7 +2,7 @@ from typing import Literal
 from fastapi import APIRouter,Depends
 from pydantic import BaseModel,ConfigDict,Field
 from .domain import get,now
-from .mmu import create_batch,create_reports,save_entry,packing_message,validate_selection
+from .mmu import create_batch,create_reports,save_entry,packing_message,validate_selection,mark_sent,handover
 
 class Body(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
@@ -38,9 +38,33 @@ class Report(Body):
 class ReportEdit(Body):
     priority:Literal['informed','urgent']|None=None
     status:Literal['open','resolved']|None=None
+    reference:str|None=Field(default=None,max_length=500)
+    item_id:str|None=None
+    master_bill_id:str|None=None
+    quantity:int|None=Field(default=None,gt=0)
+    arrived_quantity:int|None=Field(default=None,ge=0)
+    secured_quantity:int|None=Field(default=None,ge=0)
+
+class Revision(Body):
+    revision:int
+class ReplacementHandover(Body):
+    report_id:str
+    quantity:int=Field(gt=0)
+class Handover(Revision):
+    selections:list[Selection]=Field(default_factory=list,max_length=500)
+    unitemized_bill_ids:list[str]=Field(default_factory=list,max_length=500)
+    reports:list[ReplacementHandover]=Field(default_factory=list,max_length=500)
 
 def create_router(repo,admin):
     router=APIRouter(prefix='/api',dependencies=[Depends(admin)])
+
+    @router.post('/mmu/entries/{key}/sent')
+    def sent(key:str,body:Revision):
+        return repo.mutate(lambda db:mark_sent(db,key,body.revision))
+
+    @router.post('/mmu/entries/{key}/handover')
+    def received(key:str,body:Handover):
+        return repo.mutate(lambda db:handover(db,key,body.revision,[s.model_dump() for s in body.selections],body.unitemized_bill_ids,[r.model_dump() for r in body.reports]))
 
     @router.post('/mmu/batches')
     def batch(body:Batch):
@@ -84,9 +108,26 @@ def create_router(repo,admin):
     def edit_report(key:str,body:ReportEdit):
         def operation(db):
             row=get(db,'Discrepancies',key)
+            link_changes=body.model_dump(exclude_none=True,exclude={'status','priority','arrived_quantity','secured_quantity'})
+            if link_changes:
+                item=get(db,'Items',body.item_id) if body.item_id else None
+                if item and item['buyer_id']!=row['buyer_id']:raise ValueError('Choose this buyer’s item')
+                mid=item['master_bill_id'] if item else body.master_bill_id
+                if mid and not any(b['buyer_id']==row['buyer_id'] and b['master_bill_id']==mid and not b.get('dismissed') for b in db['Buyer_Bills']):raise ValueError('Choose this buyer’s order')
+                import copy
+                row.setdefault('original_report',copy.deepcopy(row))
+                row.setdefault('link_history',[]).append({'changed_by':'admin','changed_at':now(),'before':{k:row.get(k) for k in ('item_id','master_bill_id','reference','missing_quantity')},'changes':link_changes})
+                if item:row['item_id']=item['id']
+                elif 'item_id' in body.model_fields_set:row['item_id']=None
+                if mid:row['master_bill_id']=mid
+                elif 'master_bill_id' in body.model_fields_set:row['master_bill_id']=None
+                if body.reference is not None:row['reference']=body.reference
+                if body.quantity is not None:row['missing_quantity']=body.quantity
+            for value in (body.arrived_quantity,body.secured_quantity):
+                if value is not None and value>(row.get('missing_quantity') or 1):raise ValueError('Replacement availability exceeds report quantity')
             if body.status=='resolved' and row.get('item_id') and get(db,'Items',row['item_id'])['allocations'].get('missing',0):
                 raise ValueError('Reconcile the item’s missing quantity before closing the report')
-            row.update(**body.model_dump(exclude_none=True),updated_at=now())
+            row.update(**body.model_dump(exclude_none=True,exclude={'item_id','master_bill_id','reference','quantity'}),updated_at=now())
             return row
         return repo.mutate(operation)
     return router

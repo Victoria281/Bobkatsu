@@ -247,7 +247,7 @@ class ManualJobs:
                 if not message.out or not in_range:
                     continue
                 links = [e.url for e in (message.entities or []) if getattr(e,'url',None)]
-                result = ingest(db, buyer['id'], message.id, message.message or '', links, date, outgoing=True)
+                result = ingest(db, buyer['id'], message.id, message.message or '', links, date, outgoing=True,billing_only=True)
                 counts['duplicates_skipped'] += result == 'duplicate'
                 source = next((r for r in db['Source_Messages'] if r['id']==stable(buyer['telegram_user_id'],message.id)), None)
                 if source:

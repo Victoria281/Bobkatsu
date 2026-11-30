@@ -6,7 +6,7 @@ import {uploadPhoto} from './mediaUpload';
 import {ReportAttachment} from './ReportAttachment';
 import {ReferenceOptions,ReportItemPicker} from './ReportItemPicker';
 
-export function MissingInbox({db,onChanged,onVisit,onBack}:{db:Tables;onChanged:()=>Promise<void>;onVisit:(id:string)=>void;onBack:()=>void}){
+export function MissingInbox({db,onChanged,onVisit,onBack,backLabel='Go back to buyers'}:{db:Tables;onChanged:()=>Promise<void>;onVisit:(id:string)=>void;onBack:()=>void;backLabel?:string}){
  const [username,setUsername]=useState(''),[buyerId,setBuyerId]=useState(''),[reference,setReference]=useState(''),[description,setDescription]=useState(''),[priority,setPriority]=useState('urgent'),[qty,setQty]=useState(1),[file,setFile]=useState<File|null>(null),[image,setImage]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState<Row|null>(null),[step,setStep]=useState<'username'|'report'>('username'),[selected,setSelected]=useState<string[]>([]);
  const matches=usernameMatches(db,username),buyer=matches.find(b=>b.id===buyerId)||(matches.length===1?matches[0]:undefined);
  const [progress,setProgress]=useState('');
@@ -16,7 +16,7 @@ export function MissingInbox({db,onChanged,onVisit,onBack}:{db:Tables;onChanged:
   <SubmissionStatus done title="Added" detail={<>{saved.reports?.length>1?`${saved.reports.length} missing-item reports saved`:'Missing report saved'} for @{saved.buyer.username}.{saved.created?' Buyer registered as Not imported.':''}</>}>
    <button className="primary" disabled={busy} onClick={()=>onVisit(saved.buyer.id)}>Visit buyer · Order handling</button>
    <button className="secondary" disabled={busy} onClick={()=>{setSaved(null);setStep('username');setTrackerTitle('Missing item');setUsername('');setBuyerId('');setDescription('');setReference('');setFile(null);setImage('');setSelected([]);setQty(1);setPriority('urgent');setError('')}}>Add another report</button>
-   <button className="text-link" disabled={busy} onClick={onBack}>Go back to buyers</button>
+   <button className="text-link" disabled={busy} onClick={onBack}>{backLabel}</button>
   </SubmissionStatus>
   {error&&<p className="error-inline padded" role="alert">{error}</p>}
  </div>;
