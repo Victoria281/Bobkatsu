@@ -1,0 +1,52 @@
+import React,{useState} from 'react';
+import {api,Row} from './model';
+
+export function TrackerPublish({row,kind,onChanged}:{row:Row;kind:'missing'|'follow-up';onChanged:()=>Promise<void>}){
+ const [title,setTitle]=useState(row.tracker_title||''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const save=async(value:string)=>{
+  setBusy(true);setError('');
+  try{const result=await api('/tracker/'+kind+'/'+row.id,'PATCH',{title:value});setTitle(result.title);await onChanged()}
+  catch(error){setError((error as Error).message)}
+  finally{setBusy(false)}
+ };
+ return <details className="tracker-publish">
+  <summary>{row.tracker_title?'Published · Edit tracker entry':'Publish to tracker'}</summary>
+  <form onSubmit={event=>{event.preventDefault();void save(title.trim())}}>
+   <label>Public report label<input value={title} onChange={event=>setTitle(event.target.value)} maxLength={120} required disabled={busy} placeholder="E.g. Missing photocard"/></label>
+   <p className="muted">The username, public label, date and status will be visible to anyone with access to the exported spreadsheet.</p>
+   <div className="button-row">
+    <button className="primary small" disabled={busy||!title.trim()}>{busy?'Saving…':'Publish label'}</button>
+    {row.tracker_title&&<button type="button" className="text-link" disabled={busy} onClick={()=>void save('')}>Unpublish</button>}
+   </div>
+   {error&&<p className="error-inline" role="alert">{error}</p>}
+  </form>
+ </details>;
+}
+
+export function TrackerSettings(){
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [exported,setExported]=useState<{exported:number;url:string}|null>(null);
+ return <div className="panel">
+  <div className="panel-heading"><h2>Buyer report tracker</h2></div>
+  <div className="padded tracker-settings">
+   <p>Publish reports from buyer profiles or follow-up cards. Published changes sync automatically when a destination spreadsheet is configured. Use the export button to refresh it manually.</p>
+   <div className="button-row">
+    <button className="primary small" disabled={busy} onClick={async()=>{
+     setBusy(true);setError('');
+     try{setExported(await api('/tracker/export','POST'))}
+     catch(error){setError((error as Error).message)}
+     finally{setBusy(false)}
+    }}>{busy?'Exporting…':'Export to Google Sheets'}</button>
+   </div>
+   {exported&&<p role="status">{exported.exported} rows exported. <a className="text-link" href={exported.url} target="_blank" rel="noreferrer">Open spreadsheet</a></p>}
+   {error&&<p role="alert" className="error-inline">{error}</p>}
+  </div>
+ </div>;
+}
+
+export function TrackerTitleField({title,onChange}:{title:string;onChange:(value:string)=>void}){
+ return <label>Public Google Sheets label (optional)
+  <input value={title} maxLength={120} onChange={event=>onChange(event.target.value)} placeholder="E.g. Missing photocard"/>
+  <small>Enter a label to publish this report to the buyer spreadsheet. Leave blank for a private report.</small>
+ </label>;
+}

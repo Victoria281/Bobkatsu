@@ -1,5 +1,6 @@
 import {describe,it,expect} from 'vitest';
-import {buyerMatches,eligible,quantity,outstanding,Item,buyerCompleted,buyerFlags,followupHeld,Tables} from './model';
+import {buyerMatches,eligible,quantity,outstanding,Item,buyerFlags,followupHeld,Tables} from './model';
+import {buyerDirectory} from './buyerDirectory';
 import {buyerReviewed} from './BuyerRecordEditor';
 const item={id:'i',item_name:'Photocard',buyer_id:'1',master_bill_id:'b',ordered_quantity:10,unit_price:3,line_total:30,allocations:{received:7,missing:1,waiting_for_mailing:2}} as Item;
 describe('reconciliation selectors',()=>{
@@ -9,13 +10,39 @@ describe('reconciliation selectors',()=>{
  it('never hides completed records in selectors',()=>{expect(quantity([{...item,allocations:{received:10}}])).toBe(10);expect(outstanding([{...item,allocations:{received:10}}])).toBe(0)});
 });
 
-describe('buyer visibility and follow-up flags',()=>{
- const completed:Tables={Items:[{...item,allocations:{received:10}}],Buyer_Bills:[{id:'bb',buyer_id:'1',master_bill_id:'b'}]};
- it('moves completed buyers out of the active list without losing orders',()=>{expect(buyerCompleted(completed,'1')).toBe(true);expect(quantity(completed.Items as Item[])).toBe(10)});
- it('brings a completed buyer back when a missing claim is open',()=>{expect(buyerCompleted({...completed,Discrepancies:[{id:'d',buyer_id:'1',status:'open'}]},'1')).toBe(false)});
- it('keeps temporary buyers with unknown orders active',()=>{expect(buyerCompleted({Buyers:[{id:'temp',temporary:true}]},'temp')).toBe(false)});
- it('recognizes order-only collection records',()=>{expect(buyerCompleted({Buyer_Bills:[{id:'bb',buyer_id:'1',collection_status:'collected'}]},'1')).toBe(true)});
- it('shows pending refund and mail-order flags and releases completed follow-ups',()=>{const followups=[{id:'f',buyer_id:'1',kind:'mail_order',status:'pending',item_ids:['i']}];expect(buyerFlags({...completed,Buyer_Followups:followups},'1')).toEqual(['Mail order']);expect(buyerCompleted({...completed,Buyer_Followups:followups},'1')).toBe(false);expect(followupHeld({Buyer_Followups:followups},item)).toBe(true);expect(followupHeld({Buyer_Followups:[{...followups[0],status:'completed'}]},item)).toBe(false)});
+describe('buyer directory',()=>{
+ const tables:Tables={
+  Buyers:[{id:'1',display_name:'Alyssa'},{id:'2',display_name:'Sarah',tags:['Follow up']}],
+  Master_Bills:[{id:'b',bill_name:'Order',hashtags:['#Launch']}],
+  Items:[{...item,allocations:{pending:10}}],
+  Buyer_Bills:[{id:'bb',buyer_id:'2',master_bill_id:'b',collection_status:'collected'}],
+  Status_History:[{id:'history',item_id:'i',changed_at:'2026-11-29T00:00:00Z'}],
+ };
+ it('includes collected buyers while filtering packing references by availability',()=>{
+  const [alyssa,sarah]=buyerDirectory(tables).buyers;
+  expect(alyssa.packingReferences.has('launch')).toBe(true);
+  expect(sarah.packingReferences.has('launch')).toBe(false);
+  expect(sarah.tags.has('Follow up')).toBe(true);
+  expect(alyssa.lastChanged).toBe(Date.parse('2026-11-29T00:00:00Z'));
+ });
+ it('excludes held and already packed quantities, and tags open reports',()=>{
+  const [alyssa,sarah]=buyerDirectory({...tables,
+   Buyer_Followups:[{id:'f',buyer_id:'1',kind:'mail_order',status:'pending',item_ids:['i']}],
+   Discrepancies:[{id:'d',buyer_id:'2',status:'open',priority:'informed',reference:'#replacement'}],
+  }).buyers;
+  expect(alyssa.tags.has('Follow up')).toBe(true);
+  expect(alyssa.packingReferences.size).toBe(0);
+  expect(sarah.tags.has('Missing items')).toBe(true);
+  expect(sarah.packingReferences.has('replacement')).toBe(true);
+  const packed=buyerDirectory({...tables,Items:[{...item,allocations:{packed:10}}],MMU_Buyers:[{id:'m',buyer_id:'1',status:'packed',selections:[{item_id:'i',quantity:10}]}]});
+  expect(packed.buyers[0].packingReferences.size).toBe(0);
+ });
+ it('shows open mail-order flags and releases completed follow-ups',()=>{
+  const followups=[{id:'f',buyer_id:'1',kind:'mail_order',status:'pending',item_ids:['i']}];
+  expect(buyerFlags({...tables,Buyer_Followups:followups},'1')).toEqual(['Mail order']);
+  expect(followupHeld({Buyer_Followups:followups},item)).toBe(true);
+  expect(followupHeld({Buyer_Followups:[{...followups[0],status:'completed'}]},item)).toBe(false);
+ });
 });
 
 describe('buyer read-through status',()=>{

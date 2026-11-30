@@ -138,3 +138,31 @@ footer{font-size:11px;color:#777;border-color:#e1e1e1;padding:22px 0;margin-top:
 .billing-edit-row pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .report-attachment{display:grid;gap:6px}
 .report-attachment>.text-link{justify-self:start}
+.submission-status{display:grid;justify-items:center;gap:18px;text-align:center;padding:32px 18px;min-height:150px}
+.submission-status h2{margin:8px 0}
+.submission-status .button-row{justify-content:center;flex-wrap:wrap}
+.submission-spinner,.submission-check{width:32px;height:32px;color:#762f24}
+.submission-spinner{animation:spin .9s linear infinite}
+.submission-check{color:#527341;animation:submission-pop .26s ease-out}
+@keyframes submission-pop{from{transform:scale(.55);opacity:0}to{transform:scale(1);opacity:1}}
+@media(prefers-reduced-motion:reduce){.submission-spinner,.submission-check{animation:none}}
+.report-form[hidden],.report-history[hidden]{display:none}
+.report-photo-button{padding:0;cursor:zoom-in}
+.report-photo-dialog{position:fixed;inset:0;margin:auto;padding:0;border:0;background:transparent;max-width:calc(100vw - 28px);max-height:calc(100dvh - 28px);overflow:visible}
+.report-photo-dialog::backdrop{background:#171211bb}
+.report-photo-preview{position:relative;display:grid;place-items:center;background:#fff;padding:12px;border-radius:6px;min-width:160px;min-height:88px}
+.report-photo-preview img{display:block;max-width:min(850px,calc(100vw - 52px));max-height:calc(100dvh - 52px);object-fit:contain}
+.report-photo-preview .icon-button{position:absolute;top:6px;right:6px;display:grid;place-items:center;background:white;border:1px solid #ddd;border-radius:50%;width:36px;height:36px;color:#333}
+.buyer-directory-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:16px;border-bottom:1px solid #eee}
+.buyer-directory-filters select{width:100%;min-width:0}
+.buyer-packing-hint{padding:0 16px 12px}
+.buyer-tag-editor{margin-bottom:6px}
+.buyer-tag-editor summary{cursor:pointer;white-space:nowrap}
+.buyer-tag-editor fieldset{border:0;padding:6px 0;display:grid;gap:5px}
+.buyer-tag-editor label{white-space:nowrap}
+@media(max-width:650px){.buyer-directory-filters{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px;gap:8px}}
+.form-stack[hidden],.followup-create[hidden]{display:none}
+.tracker-publish{margin-top:7px}
+.tracker-publish summary{cursor:pointer;font-size:12px;color:#762f24}
+.tracker-publish form,.tracker-settings{display:grid;gap:10px}
+.tracker-publish form{margin-top:8px}

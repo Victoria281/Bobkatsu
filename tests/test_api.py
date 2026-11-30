@@ -148,3 +148,44 @@ def test_cloudinary_signature_matches_browser_form_values(client, monkeypatch):
     assert form['overwrite'] == 'false'
     assert form['type'] == 'authenticated'
     assert signed['signature'] == api_sign_request(form, 'test-secret')
+
+
+def test_tracker_visibility_requires_admin_and_controls_static_export(client):
+    from backend.domain import add
+    from backend.tracker import tracker_entries
+
+    def seed(db):
+        return add(db, 'Discrepancies', buyer_id='101', status='open', priority='urgent',
+                   description='private notes', reported_at='2026-11-29T17:00:00+00:00')['id']
+
+    report_id = module.repo.mutate(seed)
+    assert tracker_entries(module.repo.snapshot()) == []
+    assert '/api/public/tracker' not in client.get('/openapi.json').json()['paths']
+    path = f'/api/tracker/missing/{report_id}'
+    assert client.patch(path, json={'title': 'Badge'}).status_code == 401
+    headers = login(client)
+    assert client.patch(path, headers=headers, json={'title': 'Badge'}).status_code == 200
+    assert tracker_entries(module.repo.snapshot()) == [{
+        'username': 'qye1dhds', 'title': 'Badge', 'type': 'Missing item',
+        'status': 'Prioritized for next MMU', 'reported_on': '2026-11-30',
+    }]
+    client.patch(path, headers=headers, json={'title': ''}).raise_for_status()
+    assert tracker_entries(module.repo.snapshot()) == []
+
+
+def test_missing_report_and_refund_can_publish_on_submit(client):
+    from backend.tracker import tracker_entries
+
+    headers = login(client)
+    missing = client.post('/api/missing-inbox', headers=headers, json={
+        'username': 'sheets_buyer', 'description': 'Private missing report', 'tracker_title': 'Missing badge',
+    })
+    missing.raise_for_status()
+    refund = client.post('/api/buyer-followups', headers=headers, json={
+        'username': 'sheets_buyer', 'description': 'Private refund follow-up', 'kind': 'refund',
+        'tracker_title': 'Refund requested', 'amount': 12,
+    })
+    refund.raise_for_status()
+    entries = tracker_entries(module.repo.snapshot())
+    assert {entry['title'] for entry in entries} == {'Missing badge', 'Refund requested'}
+    assert all(entry['username'] == 'sheets_buyer' and 'amount' not in entry for entry in entries)

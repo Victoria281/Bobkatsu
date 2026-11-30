@@ -44,6 +44,7 @@ class Repository:
         self.remote_operations = not self.demo
         self.lock = threading.RLock()
         self.active = threading.local()
+        self.tracker_dirty = threading.Event()
         self.cache = None
         self.cached_at = 0
         self.sheet_id = os.getenv('GOOGLE_SHEET_ID')
@@ -200,6 +201,8 @@ class Repository:
                 raise
             db = confirmed
         self.cache, self.cached_at = copy.deepcopy(db), time.monotonic()
+        if {'Buyers', 'Discrepancies', 'Buyer_Followups'}.intersection(changed):
+            self.tracker_dirty.set()
         return copy.deepcopy(result)
 
     def operational_batch(self, changes):

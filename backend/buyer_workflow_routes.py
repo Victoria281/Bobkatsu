@@ -35,6 +35,7 @@ class Followup(Body):
     item_ids:list[str]=Field(default_factory=list,max_length=500)
     reference:str=Field(default='',max_length=500)
     description:str=Field(default='',max_length=5000)
+    tracker_title:str=Field(default='',max_length=120)
     whole_order:bool=False
     amount:float|None=Field(default=None,ge=0,allow_inf_nan=False)
     notes:str=Field(default='',max_length=5000)

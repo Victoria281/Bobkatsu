@@ -278,7 +278,11 @@ test('mobile missing-report tab creates a not-imported buyer and reuses it for l
  await page.getByRole('button',{name:'Visit buyer · Order handling',exact:true}).click();
  await expect(page.getByRole('tab',{name:'Order handling',exact:true})).toHaveAttribute('aria-selected','true');
  await expect(page.locator('.missing-reports')).toContainText('Missing old badge, pack next MMU');
- await expect(page.locator('.missing-reports img')).toBeVisible();
+ await page.getByRole('button',{name:'Preview missing item reference photo'}).first().click();
+ const photo=page.getByRole('dialog',{name:'Missing item reference photo'});
+ await expect(photo.locator('img')).toBeVisible();
+ await page.mouse.click(2,2);
+ await expect(photo).toBeHidden();
  await page.getByRole('tab',{name:'Add missing item',exact:true}).click();
  await page.getByLabel('Hashtag or order name',{exact:true}).fill('oldshipment');
  await page.getByLabel('Missing item / notes',{exact:true}).fill('Second claim on same buyer');
@@ -341,7 +345,7 @@ test('temporary buyer reports can be linked to the correct imported buyer',async
  await expect(page.locator('tr').filter({hasText:'mobile_claim_buyer'})).toHaveCount(0);
 });
 
-test('collected buyers remain collapsed until a new missing report makes them active',async({page})=>{
+test('collected buyers stay in the directory and new reports update tags and sort order',async({page})=>{
  await page.route('**/api/data',async route=>{
   const response=await route.fetch(),data=await response.json();
   data.tables.Items.filter((i:any)=>i.buyer_id==='106').forEach((i:any)=>i.allocations={received:i.ordered_quantity});
@@ -349,17 +353,23 @@ test('collected buyers remain collapsed until a new missing report makes them ac
  });
  await page.goto('/');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
- await expect(page.locator('.completed-buyers').getByText('Sarah Lee',{exact:true})).not.toBeVisible();
- await page.locator('.completed-buyers>summary').click();
- await expect(page.locator('.completed-buyers').getByText('Sarah Lee',{exact:true})).toBeVisible();
+ await expect(page.getByText('Sarah Lee',{exact:true})).toBeVisible();
  await page.getByRole('tab',{name:'Add missing item',exact:true}).click();
  await page.getByLabel('Username without @',{exact:true}).fill('sunnyside');
  await page.getByRole('button',{name:'Continue to report',exact:true}).click();
+ let release=()=>{};
+ const gate=new Promise<void>(resolve=>{release=resolve});
+ await page.route('**/api/missing-inbox',async route=>{await gate;await route.continue()});
  await page.getByLabel('Description',{exact:true}).fill('New claim after collection');
  await page.getByRole('button',{name:'Add missing report',exact:true}).click();
+ try{
+  await expect(page.getByRole('heading',{name:'Saving…'})).toBeVisible();
+  await expect(page.getByLabel('Description',{exact:true})).toBeHidden();
+ }finally{release()}
  await page.getByRole('button',{name:'Go back to buyers',exact:true}).click();
- await expect(page.locator('.completed-buyers').getByText('Sarah Lee',{exact:true})).toHaveCount(0);
- await expect(page.getByText('Sarah Lee',{exact:true})).toBeVisible();
+ await expect(page.locator('tbody tr').first()).toContainText('Sarah Lee');
+ await page.getByRole('combobox',{name:'Tag',exact:true}).selectOption('Missing items');
+ await expect(page.locator('tr').filter({hasText:'Sarah Lee'})).toContainText('Missing items');
 });
 
 test('report wizard identifies multiple purchased items by hashtag on mobile',async({page})=>{
@@ -508,4 +518,56 @@ test('missing-item photo uploads privately and is attached to the saved report',
  await page.getByRole('button',{name:'Add missing report'}).click();
  expect((await request).postDataJSON().image_ids).toEqual([imageId!]);
  await expect(page.getByRole('heading',{name:'Added',exact:true})).toBeVisible();
+});
+
+test('buyer directory combines an MMU roster with packing references and persisted tags',async({page})=>{
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.locator('aside').getByRole('button',{name:'MMU',exact:true}).click();
+ const rosterForm=page.locator('.mmu-create');
+ if(await rosterForm.getAttribute('open')===null)await rosterForm.locator('summary').click();
+ await page.getByLabel('MMU name',{exact:true}).fill('Upcoming meetup');
+ await page.getByLabel('Buyer names or usernames',{exact:true}).fill('Alyssa Tan\nSarah Lee');
+ await page.getByRole('button',{name:'Create buyer table',exact:true}).click();
+ await expect(page.getByRole('combobox',{name:'MMU batch'}).locator('option:checked')).toHaveText('Upcoming meetup');
+ await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
+ await page.getByRole('combobox',{name:'MMU roster',exact:true}).selectOption({label:'Upcoming meetup'});
+ const rows=page.locator('tbody tr');
+ await expect(rows).toHaveCount(2);
+ const alyssa=rows.filter({hasText:'Alyssa Tan'});
+ await alyssa.getByText('Edit tags',{exact:true}).click();
+ await alyssa.getByRole('checkbox',{name:'Follow up',exact:true}).check();
+ await expect(alyssa.locator('.buyer-flags')).toContainText('Follow up');
+ await page.getByRole('combobox',{name:'Tag',exact:true}).selectOption('Follow up');
+ await expect(rows).toHaveCount(1);
+ await page.getByRole('combobox',{name:'Order or hashtag to pack',exact:true}).selectOption({label:'#thaibookfair'});
+ await expect(alyssa).toBeVisible();
+ await alyssa.getByRole('button',{name:'Pack for MMU'}).click();
+ await expect(page.getByRole('tab',{name:'Pack for MMU'})).toHaveAttribute('aria-selected','true');
+ await page.getByRole('button',{name:'← Back to buyers'}).click();
+ await expect(rows).toHaveCount(1);
+ await page.reload();
+ await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
+ await page.getByRole('combobox',{name:'Tag',exact:true}).selectOption('Follow up');
+ await expect(rows.filter({hasText:'Alyssa Tan'}).locator('.buyer-flags')).toContainText('Follow up');
+});
+
+test('admin can mark a report for the spreadsheet export',async({page})=>{
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
+ await page.getByText('Alyssa Tan',{exact:true}).click();
+ const reports=page.locator('.missing-reports');
+ await reports.getByRole('tab',{name:'Add missing item',exact:true}).click();
+ await reports.getByLabel('Missing item / notes').fill('Private tracker test details');
+ await reports.getByRole('button',{name:'Save missing report'}).click();
+ await reports.getByRole('button',{name:'Back to reports'}).click();
+ const report=reports.locator('.missing-note').filter({hasText:'Private tracker test details'});
+ await report.getByText('Publish to tracker',{exact:true}).click();
+ await report.getByLabel('Public report label').fill('Missing test badge');
+ await report.getByRole('button',{name:'Publish label'}).click();
+ await expect(report.getByText('Published · Edit tracker entry')).toBeVisible();
+
 });

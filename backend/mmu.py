@@ -158,7 +158,7 @@ def create_report(db,buyer_id,body):
     for image_id in body.get('image_ids',[]):
         get(db,'Images',image_id)
     row=add(db,'Discrepancies',buyer_id=buyer_id,item_id=item['id'] if item else None,master_bill_id=bill_id,
-        reference=reference or (get(db,'Master_Bills',bill_id)['bill_name'] if bill_id else body.get('description','').strip()),description=body.get('description','').strip() or (item['item_name'] if item else reference),
+        tracker_title=body.get('tracker_title','').strip(), reference=reference or (get(db,'Master_Bills',bill_id)['bill_name'] if bill_id else body.get('description','').strip()),description=body.get('description','').strip() or (item['item_name'] if item else reference),
         missing_quantity=body['quantity'],priority=body['priority'],status='open',investigation_notes='',reported_at=now(),report_source='buyer_informed')
     for image_id in body.get('image_ids',[]):
         add(db,'Image_Links',image_id=image_id,entity_type='Discrepancies',entity_id=row['id'])

@@ -37,7 +37,12 @@ async def lifespan(app):
     repo.initialize()
     repo.snapshot()  # load remote business and operational state before serving writes
     importer.recover()
-    yield
+    from .tracker import start_auto_export
+    tracker_stop = start_auto_export(repo, os.getenv('TRACKER_SHEET_ID', '').strip())
+    try:
+        yield
+    finally:
+        tracker_stop.set()
 
 
 app = FastAPI(title='Oshikatsu World · Admin API', lifespan=lifespan)
@@ -318,7 +323,29 @@ def paste_bill_items(key: str,body: PastedItems,auth=Depends(admin)):
 
 @app.patch('/api/buyers/{key}')
 def edit_buyer(key: str, body: BuyerEdit, auth=Depends(admin)):
-    return repo.mutate(lambda db: get(db, 'Buyers', key).update(**body.model_dump()))
+    return repo.mutate(lambda db: get(db, 'Buyers', key).update(**body.model_dump(), profile_edited_at=now()))
+
+
+class BuyerTagEdit(Strict):
+    tag: Literal['Missing items', 'Follow up']
+    enabled: bool
+
+
+@app.patch('/api/buyers/{key}/tags')
+def edit_buyer_tag(key: str, body: BuyerTagEdit, auth=Depends(admin)):
+    def operation(db):
+        buyer = get(db, 'Buyers', key)
+        if buyer.get('dismissed'):
+            raise ValueError('This buyer was merged or removed')
+        tags = list(buyer.get('tags', []))
+        if body.enabled and body.tag not in tags:
+            tags.append(body.tag)
+        if not body.enabled and body.tag in tags:
+            tags.remove(body.tag)
+        if tags != buyer.get('tags', []):
+            buyer.update(tags=tags, profile_edited_at=now(), revision=buyer['revision'] + 1)
+        return buyer
+    return repo.mutate(operation)
 
 
 class Bill(Strict):
@@ -717,6 +744,31 @@ def delete_image(key: str, auth=Depends(admin)):
         cloudinary.uploader.destroy(row['cloudinary_public_id'], type='authenticated', invalidate=True)
         db['Images'].remove(row)
     return repo.mutate(operation)
+
+
+class TrackerVisibility(Strict):
+    title: str = Field(default='', max_length=120)
+
+
+@app.patch('/api/tracker/{kind}/{key}')
+def update_tracker_visibility(kind: Literal['missing', 'follow-up'], key: str, body: TrackerVisibility, auth=Depends(admin)):
+    from .tracker import set_visibility
+    return repo.mutate(lambda db: set_visibility(db, kind, key, body.title.strip()))
+
+
+@app.post('/api/tracker/export')
+def export_tracker(auth=Depends(admin)):
+    from googleapiclient.errors import HttpError
+    from .tracker import sync_export
+    sheet_id = os.getenv('TRACKER_SHEET_ID', '').strip()
+    if not sheet_id:
+        raise HTTPException(503, 'Set TRACKER_SHEET_ID to a separate buyer tracker spreadsheet.')
+    try:
+        return sync_export(repo, sheet_id)
+    except HttpError as exc:
+        if exc.resp.status in (403, 404):
+            raise HTTPException(403, 'Share the tracker spreadsheet with the workspace service account as Editor.') from exc
+        raise HTTPException(502, 'Google Sheets could not update the tracker export. Try again.') from exc
 
 
 # Install after every API route so /api remains authoritative.

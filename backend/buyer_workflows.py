@@ -98,7 +98,7 @@ def save_followup(db,buyer,body):
         raise ValueError('Select an unambiguous order reference to flag the whole order')
     row=add(db,'Buyer_Followups',buyer_id=buyer['id'],item_ids=ids,reference=reference,
         master_bill_id=matches[0]['id'] if len(matches)==1 else None,whole_order=body['whole_order'],
-        description=body['description'].strip(),kind=body['kind'],status='pending',
+        tracker_title=body.get('tracker_title','').strip(), description=body['description'].strip(),kind=body['kind'],status='pending',
         amount=body['amount'],notes=body['notes'],created_on=now())
     add(db,'Import_Logs',job_type='buyer_followup',buyer_id=buyer['id'],followup_id=row['id'],completed_at=now())
     return row

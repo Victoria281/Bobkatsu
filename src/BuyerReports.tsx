@@ -1,13 +1,63 @@
-import React,{useState} from 'react';
-import {api,buyerCompleted,Row,Tables} from './model';
+import React,{useMemo,useState} from 'react';
+import {api,buyerMatches,Row,Tables} from './model';
 import {MissingInbox} from './MissingInbox';
+import {BuyerTag,buyerDirectory,manualBuyerTags} from './buyerDirectory';
 export {ReferenceOptions} from './ReportItemPicker';
 
-export function BuyersHub({db,renderTable,onChanged,onVisit,search,onSearch}:{db:Tables;renderTable:(buyers:Row[])=>React.ReactNode;onChanged:()=>Promise<void>;onVisit:(id:string)=>void;search:string;onSearch:(value:string)=>void}){
+type DirectoryRow = Row & {directoryTags:string[]; lastChanged:number; mmuEntry?:Row;packingReference:string};
+
+export type BuyerFilters = {mmu:string;reference:string;tag:string;sort:string};
+
+export function BuyersHub({db,renderTable,onChanged,onVisit,search,onSearch,filters,onFilter}:{
+ db:Tables;renderTable:(buyers:DirectoryRow[])=>React.ReactNode;onChanged:()=>Promise<void>;
+ onVisit:(id:string)=>void;search:string;onSearch:(value:string)=>void;
+ filters:BuyerFilters;onFilter:(filters:BuyerFilters)=>void;
+}){
  const [tab,setTab]=useState('buyers');
- const all=(db.Buyers||[]).filter(b=>[b.display_name,b.username,...(b.aliases||[])].join(' ').toLowerCase().includes(search.toLowerCase())).sort((a,b)=>a.display_name.localeCompare(b.display_name));
- const active=all.filter(b=>!buyerCompleted(db,b.id)),completed=all.filter(b=>buyerCompleted(db,b.id));
- return <><div className="buyer-tabs" role="tablist" aria-label="Buyers workspace"><button role="tab" aria-selected={tab==='buyers'} onClick={()=>setTab('buyers')}>Buyer list</button><button role="tab" aria-selected={tab==='report'} onClick={()=>setTab('report')}>Add missing item</button></div>{tab==='report'?<MissingInbox db={db} onChanged={onChanged} onVisit={onVisit} onBack={()=>setTab('buyers')}/>:<><section className="panel"><div className="toolbar"><input aria-label="Search workspace" placeholder="Search buyers, usernames or aliases" value={search} onChange={e=>onSearch(e.target.value)}/><span>{active.length} active buyers</span></div>{renderTable(active)}</section><details className="panel completed-buyers" open={!!search.trim()}><summary>Collected / completed buyers ({completed.length})</summary>{renderTable(completed)}{!completed.length&&<p className="padded muted">No completed buyers.</p>}</details></>}</>
+ const {mmu,reference,tag,sort}=filters;
+ const directory=useMemo(()=>buyerDirectory(db),[db]);
+ const batches=[...(db.MMU_Batches||[])].reverse();
+ const roster=new Map((db.MMU_Buyers||[]).filter(entry=>entry.batch_id===mmu&&entry.buyer_id).map(entry=>[entry.buyer_id,entry]));
+ const tags=[...new Set([...manualBuyerTags,...directory.buyers.flatMap(entry=>[...entry.tags]),...(tag?[tag]:[])])];
+ const rows=directory.buyers
+  .filter(entry=>buyerMatches(entry.buyer,search)&&(!mmu||roster.has(entry.buyer.id))&&(!reference||entry.packingReferences.has(reference))&&(!tag||entry.tags.has(tag)))
+  .sort((a,b)=>(sort==='recent'?b.lastChanged-a.lastChanged:0)||a.buyer.display_name.localeCompare(b.buyer.display_name))
+  .map(({buyer,tags,lastChanged})=>({...buyer,directoryTags:[...tags],lastChanged,mmuEntry:roster.get(buyer.id),packingReference:reference}));
+ return <>
+  <div className="buyer-tabs" role="tablist" aria-label="Buyers workspace">
+   <button role="tab" aria-selected={tab==='buyers'} onClick={()=>setTab('buyers')}>Buyer list</button>
+   <button role="tab" aria-selected={tab==='report'} onClick={()=>setTab('report')}>Add missing item</button>
+  </div>
+  {tab==='report'?<MissingInbox db={db} onChanged={onChanged} onVisit={id=>{setTab('buyers');onVisit(id)}} onBack={()=>setTab('buyers')}/>:<section className="panel">
+   <div className="buyer-directory-filters">
+    <label>MMU roster<select value={mmu} onChange={event=>onFilter({...filters,mmu:event.target.value})}><option value="">All buyers</option>{batches.map(batch=><option key={batch.id} value={batch.id}>{batch.name}</option>)}</select></label>
+    <label>Order or hashtag to pack<select value={reference} onChange={event=>onFilter({...filters,reference:event.target.value})}><option value="">All orders</option>{reference&&!directory.references.has(reference)&&<option value={reference}>{reference}</option>}{[...directory.references].sort((a,b)=>a[1].localeCompare(b[1])).map(([value,name])=><option key={value} value={value}>{name}</option>)}</select></label>
+    <label>Tag<select value={tag} onChange={event=>onFilter({...filters,tag:event.target.value})}><option value="">All tags</option>{tags.map(name=><option key={name}>{name}</option>)}</select></label>
+    <label>Sort by<select value={sort} onChange={event=>onFilter({...filters,sort:event.target.value})}><option value="recent">Last changed</option><option value="name">Buyer name</option></select></label>
+   </div>
+   <div className="toolbar"><input aria-label="Search workspace" placeholder="Search buyers, usernames or aliases" value={search} onChange={event=>onSearch(event.target.value)}/><span>{rows.length} {rows.length===1?'buyer':'buyers'}</span></div>
+   {reference&&<p className="buyer-packing-hint muted">Confirm which matching items have arrived before packing.</p>}
+   {renderTable(rows)}
+  </section>}
+ </>;
+}
+
+export function BuyerTagEditor({buyer,onChanged}:{buyer:Row;onChanged:()=>Promise<void>}){
+ const [pending,setPending]=useState<{tag:BuyerTag;enabled:boolean}|null>(null),[error,setError]=useState('');
+ const update=async(tag:BuyerTag,enabled:boolean)=>{
+  setPending({tag,enabled});
+  setError('');
+  try{await api('/buyers/'+buyer.id+'/tags','PATCH',{tag,enabled});await onChanged()}
+  catch(error){setError((error as Error).message)}
+  finally{setPending(null)}
+ };
+ return <details className="buyer-tag-editor" onClick={event=>event.stopPropagation()}>
+  <summary aria-label={'Edit tags for '+buyer.display_name}>Edit tags</summary>
+  <fieldset disabled={!!pending} aria-label="Manual tags">
+   {manualBuyerTags.map(tag=><label className="check-label" key={tag}><input type="checkbox" checked={pending?.tag===tag?pending.enabled:(buyer.tags||[]).includes(tag)} onChange={event=>void update(tag,event.target.checked)}/>{tag}</label>)}
+  </fieldset>
+  {error&&<p role="alert" className="error-inline">{error}</p>}
+ </details>;
 }
 
 export function MergeTemporaryBuyer({buyer,db,onChanged,onMerged}:{buyer:Row;db:Tables;onChanged:()=>Promise<void>;onMerged:(id:string)=>void}){

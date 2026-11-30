@@ -30,6 +30,7 @@ class Report(Body):
     item_ids:list[str]=Field(default_factory=list,max_length=500)
     reference:str=Field(default='',max_length=500)
     description:str=Field(default='',max_length=5000)
+    tracker_title:str=Field(default='',max_length=120)
     quantity:int=Field(default=1,gt=0,le=1000000)
     priority:Literal['informed','urgent']='urgent'
     image_ids:list[str]=Field(default_factory=list,max_length=10)

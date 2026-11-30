@@ -101,7 +101,7 @@ Temporary buyers have no fabricated Telegram ID and cannot be scanned directly. 
 
 If the reported username was wrong, open **Not imported · correct or link this temporary buyer** on the buyer page. Search/select the correct **imported** buyer and choose **Move reports to this buyer**. Reports, photo associations and follow-up records move together; the original typed username remains in the merge audit and is not added as a false alias to the target. Only temporary records without Telegram identities or purchased orders can be linked this way. Imported identities and their checkpoints remain intact.
 
-Fully collected/completed buyers appear in the collapsed **Collected / completed buyers** list below active buyers. New open missing reports automatically bring them back to the active list. Unresolved refund/mailing follow-ups also keep buyers active. Unknown orders are not treated as collected.
+The buyer directory keeps all buyers together. Sort by **Last changed**, filter by a saved **MMU roster**, **Order or hashtag to pack**, or **Tag**, and combine those filters as needed. Missing reports and open follow-ups can add tags automatically. Use **Edit tags** to set manual tags. Confirm that matching items have arrived before packing.
 
 ### Refund and mail-order follow-ups
 
@@ -338,3 +338,11 @@ The Render configuration and session/static-serving helpers are locally tested. 
 This is an implemented initial version, not a claim that every acceptance scenario has been verified against real accounts. Live integration credentials, realistic spreadsheet layouts and an end-to-end historical import still need validation with your account. Source layouts that cannot be represented by an explicitly mapped table require manual entry or an additional parser. Optional CSV/XLSX fallback and a live quota benchmark are not implemented. The media UI uses record IDs for associations rather than a full visual relationship picker. To add custom quantity states, set comma-separated lowercase identifiers in `CUSTOM_STATUSES` and restart the backend; custom states are excluded from quick Receive unless explicitly reallocated.
 
 For the current expected scale the frontend loads one cached business snapshot, then filters locally. The business repository atomically rewrites application tables in a batched Sheets request; this prioritizes a simple recoverable write boundary but may need more granular writes after benchmarking thousands of records. Live 200-buyer throughput and quota behavior are unverified. See [implementation plan](docs/PLAN.md) and [schema decisions](docs/SCHEMA.md).
+
+## Buyer report tracker
+
+Enter a **Public Google Sheets label** when submitting a report to publish it immediately. For an existing report or follow-up, choose **Publish to tracker** and enter a label safe for buyers to see. The export includes the Telegram username, label, report type, date and status. Internal notes, photos, refund amounts and other order details stay in the admin workspace.
+
+Create a separate Google spreadsheet and share it with the workspace service account as Editor. Set `TRACKER_SHEET_ID` to the new spreadsheet's ID in the app's environment. In **Settings → Buyer report tracker**, choose **Export to Google Sheets**. The app creates a styled, protected tab and updates only that tab on subsequent exports. The app also syncs automatically after changes, including when unpublishing a report. Use the manual export to refresh on demand.
+
+Share the dedicated spreadsheet with buyers as **Viewers** and keep the master spreadsheet restricted. Buyers can use Google Sheets' built-in Find to search a username without calling Bobkatsu. All exported rows are visible to viewers. A spreadsheet owner can use **Insert → Image → Insert image over cells** to add a graphic that stays in place across exports. The viewer workflow uses native Sheets, with no hosted tracker, embedded HTML or script to run.
