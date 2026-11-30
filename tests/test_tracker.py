@@ -44,13 +44,22 @@ def test_tracker_export_writes_literal_rows_and_protects_dedicated_tab(monkeypat
     row = write['updateCells']['rows'][3]['values']
     assert [cell['userEnteredValue']['stringValue'] for cell in row] == ['buyer1', 'Follow-up', '=1+1', 'Received', '']
     google.get.return_value.execute.return_value['sheets'][0]['properties']['title'] = TAB_NAME
+    google.values.return_value.get.return_value.execute.return_value = {'values': [['Existing data']]}
     with pytest.raises(ValueError, match='expected protection'):
         sync_export(repo, destination, service_factory=lambda _: google)
     assert google.batchUpdate.call_count == 1
 
+    google.values.return_value.get.return_value.execute.return_value = {'values': []}
+    tab = google.get.return_value.execute.return_value['sheets'][0]
+    tab['properties']['gridProperties'] = {'rowCount': 2, 'columnCount': 3}
+    assert sync_export(repo, destination, service_factory=lambda _: google)['exported'] == 1
+    repair = google.batchUpdate.call_args.kwargs['body']['requests']
+    assert repair[0]['addProtectedRange']['protectedRange']['range'] == {'sheetId': 0}
+    assert [item['appendDimension']['dimension'] for item in repair[1:3]] == ['COLUMNS', 'ROWS']
+
     google.get.return_value.execute.return_value = {'sheets': [{
         'properties': {'title': TAB_NAME, 'sheetId': 1, 'gridProperties': {'rowCount': 100}},
-        'protectedRanges': [protect['addProtectedRange']['protectedRange']],
+        'protectedRanges': [{**protect['addProtectedRange']['protectedRange'], 'editors': {}, 'requestingUserCanEdit': True}],
     }]}
     db['Buyer_Followups'][0]['tracker_title'] = ''
     assert sync_export(repo, destination, service_factory=lambda _: google)['exported'] == 0

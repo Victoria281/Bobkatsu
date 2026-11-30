@@ -18,6 +18,7 @@ export function TrackerPublish({row,kind,onChanged}:{row:Row;kind:'missing'|'fol
     <button className="primary small" disabled={busy||!title.trim()}>{busy?'Saving…':'Publish label'}</button>
     {row.tracker_title&&<button type="button" className="text-link" disabled={busy} onClick={()=>void save('')}>Unpublish</button>}
    </div>
+   {row.tracker_title&&<p className="muted">Label saved in Bobkatsu. Check the export result in Settings → Buyer report tracker.</p>}
    {error&&<p className="error-inline" role="alert">{error}</p>}
   </form>
  </details>;
@@ -25,7 +26,7 @@ export function TrackerPublish({row,kind,onChanged}:{row:Row;kind:'missing'|'fol
 
 export function TrackerSettings({onChanged}:{onChanged:()=>Promise<void>}){
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
- const [exported,setExported]=useState<{exported:number;url:string}|null>(null);
+ const [exported,setExported]=useState<{exported:number;skipped:number;url:string}|null>(null);
  const [imported,setImported]=useState<{imported:number;already_imported:number;skipped_rows:number[]}|null>(null);
  return <div className="panel">
   <div className="panel-heading"><h2>Buyer report tracker</h2></div>
@@ -49,7 +50,7 @@ export function TrackerSettings({onChanged}:{onChanged:()=>Promise<void>}){
    </div>
    {busy&&<p role="status">Syncing with Google Sheets…</p>}
    {imported&&<p role="status">{imported.imported} imported · {imported.already_imported} already imported{imported.skipped_rows.length>0&&` · Check inbox rows ${imported.skipped_rows.join(", ")}`}</p>}
-   {exported&&<p role="status">{exported.exported} rows exported. <a className="text-link" href={exported.url} target="_blank" rel="noreferrer">Open spreadsheet</a></p>}
+   {exported&&<p role="status">{exported.exported} rows exported. {exported.skipped>0&&`${exported.skipped} published reports need a valid, unique Telegram username. `}<a className="text-link" href={exported.url} target="_blank" rel="noreferrer">Open spreadsheet</a></p>}
    {error&&<p role="alert" className="error-inline">{error}</p>}
   </div>
  </div>;

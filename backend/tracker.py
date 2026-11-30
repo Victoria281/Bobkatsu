@@ -120,10 +120,34 @@ def tracker_service(repo, spreadsheet_id, service_factory=None):
     return service_factory(credentials), credentials.service_account_email
 
 
+def export_protection(sheet_id, email):
+    return {'addProtectedRange': {'protectedRange': {'range': {'sheetId': sheet_id}, 'description': PROTECTION,
+                                                   'warningOnly': False, 'editors': {'users': [email]}}}}
+
+
+def repair_export_tab(service, spreadsheet_id, tab, email):
+    sheet_id = tab['properties']['sheetId']
+    rules = tab.get('protectedRanges', [])
+    for rule in rules:
+        if (rule.get('description') == PROTECTION and rule.get('range') == {'sheetId': sheet_id}
+                and not rule.get('warningOnly') and not rule.get('unprotectedRanges')
+                and (rule.get('requestingUserCanEdit') or email in rule.get('editors', {}).get('users', []))):
+            return []
+    if not rules:
+        # A manually created blank tab can be adopted without replacing anyone's data.
+        data = service.values().get(spreadsheetId=spreadsheet_id, range=f"'{TAB_NAME}'",
+                                    valueRenderOption='FORMULA').execute().get('values', [])
+        if not any(cell != '' for row in data for cell in row):
+            return [export_protection(sheet_id, email)]
+    raise ValueError('The export tab already exists without the expected protection. Rename that tab to keep its '
+                     'contents, then export again to create a fresh Buyer tracker export tab.')
+
+
 def sync_export(repo, spreadsheet_id, *, service_factory=None):
     service, email = tracker_service(repo, spreadsheet_id, service_factory)
     with EXPORT_LOCK:
-        entries = tracker_entries(repo.snapshot())
+        db = repo.snapshot()
+        entries = tracker_entries(db)
         rows = export_rows(entries)
         sheets = service.get(spreadsheetId=spreadsheet_id, fields='sheets(properties,protectedRanges)').execute().get('sheets', [])
         tab = next((sheet for sheet in sheets if sheet['properties']['title'] == TAB_NAME), None)
@@ -131,12 +155,11 @@ def sync_export(repo, spreadsheet_id, *, service_factory=None):
         if tab:
             props = tab['properties']
             sheet_id = props['sheetId']
-            if not any(r.get('description') == PROTECTION and not r.get('warningOnly')
-                       and r.get('range') == {'sheetId': sheet_id} and r.get('editors', {}).get('users') == [email]
-                       and not r.get('editors', {}).get('groups') and not r.get('editors', {}).get('domainUsersCanEdit')
-                       and not r.get('unprotectedRanges') for r in tab.get('protectedRanges', [])):
-                raise ValueError('The export tab already exists without the expected protection. Use a new buyer tracker spreadsheet.')
-            extra = len(rows) - props['gridProperties']['rowCount']
+            requests.extend(repair_export_tab(service, spreadsheet_id, tab, email))
+            extra_columns = len(COLUMN_WIDTHS) - props['gridProperties'].get('columnCount', len(COLUMN_WIDTHS))
+            if extra_columns > 0:
+                requests.append({'appendDimension': {'sheetId': sheet_id, 'dimension': 'COLUMNS', 'length': extra_columns}})
+            extra = max(4, len(rows)) - props['gridProperties']['rowCount']
             if extra > 0:
                 requests.append({'appendDimension': {'sheetId': sheet_id, 'dimension': 'ROWS', 'length': extra}})
         else:
@@ -146,8 +169,7 @@ def sync_export(repo, spreadsheet_id, *, service_factory=None):
                 {'addSheet': {'properties': {'title': TAB_NAME, 'sheetId': sheet_id, 'gridProperties': {
                     'rowCount': max(100, len(rows)), 'columnCount': 5, 'frozenRowCount': 3, 'hideGridlines': True,
                 }}}},
-                {'addProtectedRange': {'protectedRange': {'range': {'sheetId': sheet_id}, 'description': PROTECTION,
-                                                          'warningOnly': False, 'editors': {'users': [email]}}}},
+                export_protection(sheet_id, email),
             ])
         requests.extend([
             {'updateSheetProperties': {'properties': {'sheetId': sheet_id, 'gridProperties': {
@@ -166,7 +188,9 @@ def sync_export(repo, spreadsheet_id, *, service_factory=None):
                                           'rows': rows,
                                           'fields': 'userEnteredValue,userEnteredFormat'}})
         service.batchUpdate(spreadsheetId=spreadsheet_id, body={'requests': requests}).execute()
-        return {'exported': len(entries), 'url': f'https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit#gid={sheet_id}'}
+        published = sum(bool(record.get('tracker_title')) and not record.get('dismissed')
+                        for table in TABLES.values() for record in db[table])
+        return {'exported': len(entries), 'skipped': published - len(entries), 'url': f'https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit#gid={sheet_id}'}
 
 
 
