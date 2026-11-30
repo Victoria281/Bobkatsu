@@ -562,6 +562,7 @@ test('admin can mark a report for the spreadsheet export',async({page})=>{
  const reports=page.locator('.missing-reports');
  await reports.getByRole('tab',{name:'Add missing item',exact:true}).click();
  await reports.getByLabel('Missing item / notes').fill('Private tracker test details');
+ await reports.getByLabel('Public Google Sheets label (optional)').clear();
  await reports.getByRole('button',{name:'Save missing report'}).click();
  await reports.getByRole('button',{name:'Back to reports'}).click();
  const report=reports.locator('.missing-note').filter({hasText:'Private tracker test details'});

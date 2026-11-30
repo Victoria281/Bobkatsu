@@ -10,12 +10,12 @@ export function MissingInbox({db,onChanged,onVisit,onBack}:{db:Tables;onChanged:
  const [username,setUsername]=useState(''),[buyerId,setBuyerId]=useState(''),[reference,setReference]=useState(''),[description,setDescription]=useState(''),[priority,setPriority]=useState('urgent'),[qty,setQty]=useState(1),[file,setFile]=useState<File|null>(null),[image,setImage]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState<Row|null>(null),[step,setStep]=useState<'username'|'report'>('username'),[selected,setSelected]=useState<string[]>([]);
  const matches=usernameMatches(db,username),buyer=matches.find(b=>b.id===buyerId)||(matches.length===1?matches[0]:undefined);
  const [progress,setProgress]=useState('');
- const [trackerTitle,setTrackerTitle]=useState('');
+ const [trackerTitle,setTrackerTitle]=useState('Missing item');
  const save=async()=>{if(busy)return;setBusy(true);setError('');try{const image_ids=file?[await uploadPhoto(file,setProgress)]:image?[image]:[];setProgress('Saving missing report…');const result=await api('/missing-inbox','POST',{username:username.trim(),buyer_id:buyer?.id||null,reference,description,quantity:qty,priority,image_ids,item_ids:selected,tracker_title:trackerTitle});setSaved(result);await onChanged().catch(()=>setError('Report saved. Reload the page to refresh the buyer list.'))}catch(e){setError((e as Error).message)}finally{setProgress('');setBusy(false)}};
  if(saved)return <div className="panel inbox-success">
   <SubmissionStatus done title="Added" detail={<>{saved.reports?.length>1?`${saved.reports.length} missing-item reports saved`:'Missing report saved'} for @{saved.buyer.username}.{saved.created?' Buyer registered as Not imported.':''}</>}>
    <button className="primary" disabled={busy} onClick={()=>onVisit(saved.buyer.id)}>Visit buyer · Order handling</button>
-   <button className="secondary" disabled={busy} onClick={()=>{setSaved(null);setStep('username');setTrackerTitle('');setUsername('');setBuyerId('');setDescription('');setReference('');setFile(null);setImage('');setSelected([]);setQty(1);setPriority('urgent');setError('')}}>Add another report</button>
+   <button className="secondary" disabled={busy} onClick={()=>{setSaved(null);setStep('username');setTrackerTitle('Missing item');setUsername('');setBuyerId('');setDescription('');setReference('');setFile(null);setImage('');setSelected([]);setQty(1);setPriority('urgent');setError('')}}>Add another report</button>
    <button className="text-link" disabled={busy} onClick={onBack}>Go back to buyers</button>
   </SubmissionStatus>
   {error&&<p className="error-inline padded" role="alert">{error}</p>}

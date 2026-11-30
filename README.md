@@ -346,3 +346,8 @@ Enter a **Public Google Sheets label** when submitting a report to publish it im
 Create a separate Google spreadsheet and share it with the workspace service account as Editor. Set `TRACKER_SHEET_ID` to the new spreadsheet's ID in the app's environment. In **Settings → Buyer report tracker**, choose **Export to Google Sheets**. The app creates a styled, protected tab and updates only that tab on subsequent exports. The app also syncs automatically after changes, including when unpublishing a report. Use the manual export to refresh on demand.
 
 Share the dedicated spreadsheet with buyers as **Viewers** and keep the master spreadsheet restricted. Buyers can use Google Sheets' built-in Find to search a username without calling Bobkatsu. All exported rows are visible to viewers. A spreadsheet owner can use **Insert → Image → Insert image over cells** to add a graphic that stays in place across exports. The viewer workflow uses native Sheets, with no hosted tracker, embedded HTML or script to run.
+
+
+New missing-item reports entered in Bobkatsu start with the public label **Missing item**. Clear the label to keep a report private. For older reports with an empty label, publish the report from its buyer profile to include it in the next export.
+
+Use **Settings → Buyer report tracker → Sync buyer submissions** to import Apps Script submissions from the protected **Buyer submissions** tab. Missing-item submissions appear on the buyer's profile as unverified follow-up notes. Refund submissions appear under pending refund follow-ups. Review them in Bobkatsu before publishing. Bobkatsu records each submission ID so repeated syncs do not duplicate reports. The sync reads the inbox without editing its protected rows.

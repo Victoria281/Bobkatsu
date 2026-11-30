@@ -756,19 +756,30 @@ def update_tracker_visibility(kind: Literal['missing', 'follow-up'], key: str, b
     return repo.mutate(lambda db: set_visibility(db, kind, key, body.title.strip()))
 
 
-@app.post('/api/tracker/export')
-def export_tracker(auth=Depends(admin)):
+def run_tracker_sync(operation):
     from googleapiclient.errors import HttpError
-    from .tracker import sync_export
+
     sheet_id = os.getenv('TRACKER_SHEET_ID', '').strip()
     if not sheet_id:
         raise HTTPException(503, 'Set TRACKER_SHEET_ID to a separate buyer tracker spreadsheet.')
     try:
-        return sync_export(repo, sheet_id)
+        return operation(repo, sheet_id)
     except HttpError as exc:
         if exc.resp.status in (403, 404):
             raise HTTPException(403, 'Share the tracker spreadsheet with the workspace service account as Editor.') from exc
-        raise HTTPException(502, 'Google Sheets could not update the tracker export. Try again.') from exc
+        raise HTTPException(502, 'Google Sheets sync failed. Try again.') from exc
+
+
+@app.post('/api/tracker/export')
+def export_tracker(auth=Depends(admin)):
+    from .tracker import sync_export
+    return run_tracker_sync(sync_export)
+
+
+@app.post('/api/tracker/import')
+def sync_tracker_submissions(auth=Depends(admin)):
+    from .tracker import import_submissions
+    return run_tracker_sync(import_submissions)
 
 
 # Install after every API route so /api remains authoritative.

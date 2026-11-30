@@ -23,21 +23,32 @@ export function TrackerPublish({row,kind,onChanged}:{row:Row;kind:'missing'|'fol
  </details>;
 }
 
-export function TrackerSettings(){
+export function TrackerSettings({onChanged}:{onChanged:()=>Promise<void>}){
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  const [exported,setExported]=useState<{exported:number;url:string}|null>(null);
+ const [imported,setImported]=useState<{imported:number;already_imported:number;skipped_rows:number[]}|null>(null);
  return <div className="panel">
   <div className="panel-heading"><h2>Buyer report tracker</h2></div>
   <div className="padded tracker-settings">
-   <p>Publish reports from buyer profiles or follow-up cards. Published changes sync automatically when a destination spreadsheet is configured. Use the export button to refresh it manually.</p>
+   <p>Publish reports from buyer profiles or follow-up cards. Published changes sync automatically. Sync buyer submissions to review new Apps Script reports in Bobkatsu.</p>
    <div className="button-row">
     <button className="primary small" disabled={busy} onClick={async()=>{
      setBusy(true);setError('');
      try{setExported(await api('/tracker/export','POST'))}
      catch(error){setError((error as Error).message)}
      finally{setBusy(false)}
-    }}>{busy?'Exporting…':'Export to Google Sheets'}</button>
+    }}>Export to Google Sheets</button>
+    <button className="secondary small" disabled={busy} onClick={async()=>{
+     setBusy(true);setError('');setImported(null);
+     try{
+      setImported(await api('/tracker/import','POST'));
+      await onChanged();
+     }catch(error){setError((error as Error).message)}
+     finally{setBusy(false)}
+    }}>Sync buyer submissions</button>
    </div>
+   {busy&&<p role="status">Syncing with Google Sheets…</p>}
+   {imported&&<p role="status">{imported.imported} imported · {imported.already_imported} already imported{imported.skipped_rows.length>0&&` · Check inbox rows ${imported.skipped_rows.join(", ")}`}</p>}
    {exported&&<p role="status">{exported.exported} rows exported. <a className="text-link" href={exported.url} target="_blank" rel="noreferrer">Open spreadsheet</a></p>}
    {error&&<p role="alert" className="error-inline">{error}</p>}
   </div>

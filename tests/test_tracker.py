@@ -75,3 +75,34 @@ def test_auto_export_runs_at_startup_and_after_a_new_change(monkeypatch):
         assert calls.get(timeout=2) == (repo, 'destination')
     finally:
         stop.set()
+
+
+def test_imports_buyer_submissions_once_without_publishing_or_prioritizing(monkeypatch):
+    from backend import tracker
+
+    db = empty()
+    sheet = Mock()
+    sheet.get.return_value.execute.return_value = {'sheets': [{'properties': {'title': tracker.INBOX_NAME}}]}
+    sheet.values.return_value.get.return_value.execute.return_value = {'values': [
+        tracker.INBOX_HEADER,
+        ['01234567-0123-0123-0123-012345678901', 46100, 'alice', 'Missing item', 'Missing badge', 'Needs review'],
+        ['01234567-0123-0123-0123-012345678902', 46100, 'alice', 'Refund follow-up', 'Check refund', 'Needs review'],
+        ['not-a-submission', 46100, 'alice', 'Missing item', 'Invalid', 'Needs review'],
+    ]}
+    repo = SimpleNamespace(mutate=lambda operation: operation(db))
+    monkeypatch.setattr(tracker, 'tracker_service', lambda *_: (sheet, 'writer@example.com'))
+
+    assert tracker.import_submissions(repo, 'destination') == {
+        'imported': 2, 'already_imported': 0, 'skipped_rows': [4],
+    }
+    assert tracker.import_submissions(repo, 'destination') == {
+        'imported': 0, 'already_imported': 2, 'skipped_rows': [4],
+    }
+    [buyer] = db['Buyers']
+    [missing] = db['Discrepancies']
+    [refund] = db['Buyer_Followups']
+    assert missing['buyer_id'] == refund['buyer_id'] == buyer['id']
+    assert missing['priority'] == 'informed'
+    assert refund['amount'] is None
+    assert tracker.tracker_entries(db) == []
+    sheet.batchUpdate.assert_not_called()

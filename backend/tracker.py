@@ -6,7 +6,7 @@ from datetime import datetime
 from threading import Event, Lock, Thread
 from zoneinfo import ZoneInfo
 
-from .domain import get, now
+from .domain import add, get, now
 
 TABLES = {'missing': 'Discrepancies', 'follow-up': 'Buyer_Followups'}
 STATUS = {
@@ -106,19 +106,22 @@ def tracker_entries(db):
     return sorted(entries, key=lambda row: row['reported_on'], reverse=True)
 
 
-def sync_export(repo, spreadsheet_id, *, service_factory=None):
+def tracker_service(repo, spreadsheet_id, service_factory=None):
     if repo.demo:
-        raise ValueError('Spreadsheet export is available in the live workspace.')
+        raise ValueError('Spreadsheet sync is available in the live workspace.')
     if not re.fullmatch(r'[A-Za-z0-9_-]{20,}', spreadsheet_id) or spreadsheet_id == repo.sheet_id:
         raise ValueError('Set TRACKER_SHEET_ID to a separate buyer tracker spreadsheet ID.')
     from google.oauth2.service_account import Credentials
     credentials = Credentials.from_service_account_file(
         os.environ['GOOGLE_SERVICE_ACCOUNT_JSON_PATH'], scopes=['https://www.googleapis.com/auth/spreadsheets'])
-    email = credentials.service_account_email
     if service_factory is None:
         from googleapiclient.discovery import build
         service_factory = lambda credentials: build('sheets', 'v4', credentials=credentials, cache_discovery=False).spreadsheets()
-    service = service_factory(credentials)
+    return service_factory(credentials), credentials.service_account_email
+
+
+def sync_export(repo, spreadsheet_id, *, service_factory=None):
+    service, email = tracker_service(repo, spreadsheet_id, service_factory)
     with EXPORT_LOCK:
         entries = tracker_entries(repo.snapshot())
         rows = export_rows(entries)
@@ -164,6 +167,72 @@ def sync_export(repo, spreadsheet_id, *, service_factory=None):
                                           'fields': 'userEnteredValue,userEnteredFormat'}})
         service.batchUpdate(spreadsheetId=spreadsheet_id, body={'requests': requests}).execute()
         return {'exported': len(entries), 'url': f'https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit#gid={sheet_id}'}
+
+
+
+INBOX_NAME = 'Buyer submissions'
+INBOX_HEADER = ['Submission ID', 'Received at', 'Telegram username', 'Report type', 'Report', 'Review status']
+
+
+def import_submissions(repo, spreadsheet_id, *, service_factory=None):
+    service, _ = tracker_service(repo, spreadsheet_id, service_factory)
+    meta = service.get(spreadsheetId=spreadsheet_id, fields='sheets(properties(title))').execute()
+    if not any(sheet['properties']['title'] == INBOX_NAME for sheet in meta.get('sheets', [])):
+        raise ValueError('Set up the Buyer submissions tab from Apps Script before syncing.')
+    rows = service.values().get(spreadsheetId=spreadsheet_id, range=f"'{INBOX_NAME}'!A:F",
+                                valueRenderOption='UNFORMATTED_VALUE').execute().get('values', [])
+    if not rows or rows[0] != INBOX_HEADER:
+        raise ValueError('The Buyer submissions headers do not match the Apps Script inbox.')
+    return repo.mutate(lambda db: apply_submissions(db, spreadsheet_id, rows[1:]))
+
+
+def apply_submissions(db, spreadsheet_id, rows):
+    from uuid import UUID
+
+    from .buyer_workflows import find_buyer, save_followup
+    from .mmu import create_report
+
+    imported_ids = {entry.get('submission_id') for entry in db['Import_Logs']
+                    if entry.get('job_type') == 'buyer_tracker_submission'
+                    and entry.get('source_spreadsheet_id') == spreadsheet_id}
+    result = {'imported': 0, 'already_imported': 0, 'skipped_rows': []}
+    for row_number, row in enumerate(rows, start=2):
+        if not any(row):
+            continue
+        if len(row) != 6 or not all(isinstance(row[index], str) for index in (0, 2, 3, 4, 5)):
+            result['skipped_rows'].append(row_number)
+            continue
+        submission, _, username, kind, description, status = row
+        try:
+            submission = str(UUID(submission))
+        except ValueError:
+            result['skipped_rows'].append(row_number)
+            continue
+        if submission in imported_ids:
+            result['already_imported'] += 1
+            continue
+        username, description = username_key(username), description.strip()
+        if (not USERNAME.fullmatch(username) or kind not in ('Missing item', 'Refund follow-up')
+                or not 1 <= len(description) <= 1000 or status != 'Needs review'):
+            result['skipped_rows'].append(row_number)
+            continue
+        try:
+            buyer, _ = find_buyer(db, username)
+        except ValueError:
+            result['skipped_rows'].append(row_number)
+            continue
+        if kind == 'Missing item':
+            report = create_report(db, buyer['id'], {'description': description, 'quantity': 1, 'priority': 'informed'})
+        else:
+            report = save_followup(db, buyer, {'description': description, 'kind': 'refund', 'item_ids': [],
+                                               'reference': '', 'whole_order': False, 'amount': None, 'notes': ''})
+        report['report_source'] = 'buyer_tracker_submission'
+        add(db, 'Import_Logs', job_type='buyer_tracker_submission', buyer_id=buyer['id'],
+            source_spreadsheet_id=spreadsheet_id, submission_id=submission, report_id=report['id'],
+            completed_at=now())
+        imported_ids.add(submission)
+        result['imported'] += 1
+    return result
 
 
 def start_auto_export(repo, spreadsheet_id):
