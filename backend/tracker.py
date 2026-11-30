@@ -21,8 +21,8 @@ USERNAME = re.compile(r'[A-Za-z0-9_.]{3,64}')
 TAB_NAME = 'Buyer tracker export'
 PROTECTION = 'Bobkatsu managed buyer tracker export'
 EXPORT_LOCK = Lock()
-COLUMN_WIDTHS = (150, 120, 280, 215, 110)
-HEADER = ['Telegram username', 'Report type', 'Report', 'Status', 'Reported on']
+COLUMN_WIDTHS = (150, 120, 280, 215, 110, 260)
+HEADER = ['Telegram username', 'Report type', 'Report', 'Status', 'Reported on', 'Submission ID']
 
 
 def color(red, green, blue):
@@ -49,14 +49,14 @@ def export_rows(entries):
         return {'values': cells}
 
     result = [
-        row(['✦ Oshikatsu World', '', 'Buyer report tracker', '', ''], burgundy, True, white, size=13),
-        row(['Find your username', '', 'Use Find in Google Sheets', '', ''], muted),
+        row(['✦ Oshikatsu World', '', 'Buyer report tracker', '', '', ''], burgundy, True, white, size=13),
+        row(['Find your username', '', 'Use Find in Google Sheets', '', '', ''], muted),
         row(HEADER, burgundy, True, white),
     ]
     for index, entry in enumerate(entries):
         status = entry['status']
         emphasis = gold if status == 'Prioritized for next MMU' else green if status in ('Packed for MMU', 'Resolved') else None
-        result.append(row([entry[key] for key in ('username', 'type', 'title', 'status', 'reported_on')],
+        result.append(row([entry[key] for key in ('username', 'type', 'title', 'status', 'reported_on')] + [entry.get('submission_id', '')],
                           white if index % 2 == 0 else muted, status_color=emphasis))
     return result
 
@@ -91,6 +91,8 @@ def tracker_entries(db):
         if not buyer.get('dismissed') and USERNAME.fullmatch(key):
             owners.setdefault(key, []).append(buyer['id'])
     names = {ids[0]: key for key, ids in owners.items() if len(ids) == 1}
+    receipts = {log.get('report_id'): log.get('submission_id') for log in db['Import_Logs']
+                if log.get('job_type') == 'buyer_tracker_submission' and log.get('submission_id')}
     entries = []
     for kind, table in TABLES.items():
         for record in db[table]:
@@ -103,6 +105,8 @@ def tracker_entries(db):
                 status = 'Prioritized for next MMU' if record.get('priority') == 'urgent' else 'Under follow-up'
             entries.append({'username': name, 'type': 'Missing item' if kind == 'missing' else 'Follow-up',
                             'title': title, 'status': status, 'reported_on': reported_date(record)})
+            if record.get('id') in receipts:
+                entries[-1]['submission_id'] = receipts[record['id']]
     return sorted(entries, key=lambda row: row['reported_on'], reverse=True)
 
 
@@ -167,7 +171,7 @@ def sync_export(repo, spreadsheet_id, *, service_factory=None):
             sheet_id = next(index for index in range(len(used) + 1) if index not in used)
             requests.extend([
                 {'addSheet': {'properties': {'title': TAB_NAME, 'sheetId': sheet_id, 'gridProperties': {
-                    'rowCount': max(100, len(rows)), 'columnCount': 5, 'frozenRowCount': 3, 'hideGridlines': True,
+                    'rowCount': max(100, len(rows)), 'columnCount': len(HEADER), 'frozenRowCount': 3, 'hideGridlines': True,
                 }}}},
                 export_protection(sheet_id, email),
             ])
@@ -183,8 +187,12 @@ def sync_export(repo, spreadsheet_id, *, service_factory=None):
             requests.append({'updateDimensionProperties': {'range': {'sheetId': sheet_id, 'dimension': 'COLUMNS',
                                                                      'startIndex': index, 'endIndex': index + 1},
                                                            'properties': {'pixelSize': width}, 'fields': 'pixelSize'}})
+        requests.append({'updateDimensionProperties': {
+            'range': {'sheetId': sheet_id, 'dimension': 'COLUMNS', 'startIndex': 5, 'endIndex': 6},
+            'properties': {'hiddenByUser': True}, 'fields': 'hiddenByUser',
+        }})
         requests.append({'updateCells': {'range': {'sheetId': sheet_id, 'startRowIndex': 0, 'startColumnIndex': 0,
-                                                   'endColumnIndex': 5},
+                                                   'endColumnIndex': len(HEADER)},
                                           'rows': rows,
                                           'fields': 'userEnteredValue,userEnteredFormat'}})
         service.batchUpdate(spreadsheetId=spreadsheet_id, body={'requests': requests}).execute()

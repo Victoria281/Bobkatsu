@@ -42,7 +42,7 @@ def test_tracker_export_writes_literal_rows_and_protects_dedicated_tab(monkeypat
         'range': {'sheetId': 1}, 'description': PROTECTION, 'warningOnly': False, 'editors': {'users': [email]},
     }
     row = write['updateCells']['rows'][3]['values']
-    assert [cell['userEnteredValue']['stringValue'] for cell in row] == ['buyer1', 'Follow-up', '=1+1', 'Received', '']
+    assert [cell['userEnteredValue']['stringValue'] for cell in row] == ['buyer1', 'Follow-up', '=1+1', 'Received', '', '']
     google.get.return_value.execute.return_value['sheets'][0]['properties']['title'] = TAB_NAME
     google.values.return_value.get.return_value.execute.return_value = {'values': [['Existing data']]}
     with pytest.raises(ValueError, match='expected protection'):
@@ -115,3 +115,7 @@ def test_imports_buyer_submissions_once_without_publishing_or_prioritizing(monke
     assert refund['amount'] is None
     assert tracker.tracker_entries(db) == []
     sheet.batchUpdate.assert_not_called()
+
+    missing['tracker_title'] = 'Missing badge'
+    [published] = tracker.tracker_entries(db)
+    assert published['submission_id'] == '01234567-0123-0123-0123-012345678901'

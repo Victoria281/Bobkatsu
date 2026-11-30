@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {api,Row} from './model';
+import {api,Row,Tables,date} from './model';
 
 export function TrackerPublish({row,kind,onChanged}:{row:Row;kind:'missing'|'follow-up';onChanged:()=>Promise<void>}){
  const [title,setTitle]=useState(row.tracker_title||''),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -24,10 +24,14 @@ export function TrackerPublish({row,kind,onChanged}:{row:Row;kind:'missing'|'fol
  </details>;
 }
 
-export function TrackerSettings({onChanged}:{onChanged:()=>Promise<void>}){
+export function TrackerSettings({onChanged,db,onBuyer}:{onChanged:()=>Promise<void>;db?:Tables;onBuyer?:(id:string)=>void}){
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  const [exported,setExported]=useState<{exported:number;skipped:number;url:string}|null>(null);
  const [imported,setImported]=useState<{imported:number;already_imported:number;skipped_rows:number[]}|null>(null);
+ const submissions=(db?[...(db.Discrepancies||[]),...(db.Buyer_Followups||[])]:[])
+  .filter(row=>row.report_source==='buyer_tracker_submission')
+  .sort((a,b)=>String(b.reported_at||b.created_on||'').localeCompare(String(a.reported_at||a.created_on||'')));
+ const buyers=new Map((db?.Buyers||[]).map(row=>[row.id,row]));
  return <div className="panel">
   <div className="panel-heading"><h2>Buyer report tracker</h2></div>
   <div className="padded tracker-settings">
@@ -53,6 +57,20 @@ export function TrackerSettings({onChanged}:{onChanged:()=>Promise<void>}){
    {exported&&<p role="status">{exported.exported} rows exported. {exported.skipped>0&&`${exported.skipped} published reports need a valid, unique Telegram username. `}<a className="text-link" href={exported.url} target="_blank" rel="noreferrer">Open spreadsheet</a></p>}
    {error&&<p role="alert" className="error-inline">{error}</p>}
   </div>
+  {db&&<div className="table-scroll">
+   {submissions.length?<table><thead><tr><th>Buyer</th><th>Submitted report</th><th>Status</th><th>Imported</th></tr></thead>
+    <tbody>{submissions.map(row=>{
+     const buyer=buyers.get(row.buyer_id);
+     return <tr key={row.id}>
+      <td><button className="text-link" onClick={()=>onBuyer?.(row.buyer_id)}>{buyer?.display_name||buyer?.username||'Open buyer'}</button>
+       {buyer?.username&&<div className="muted">@{buyer.username}</div>}</td>
+      <td><strong>{row.kind==='refund'?'Refund follow-up':'Missing item'}</strong><p>{row.description}</p></td>
+      <td>{row.tracker_title?'Update published':(['open','pending','in_progress'].includes(row.status)?'Awaiting review':row.status)}</td>
+      <td>{date(row.reported_at||row.created_on)}</td>
+     </tr>;
+    })}</tbody>
+   </table>:<p className="padded muted">No buyer submissions imported yet.</p>}
+  </div>}
  </div>;
 }
 

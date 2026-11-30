@@ -219,7 +219,7 @@ test('MMU roster opens packing tab, generates a partial message and tracks packe
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  const nav=page.locator('aside nav');
- await expect(nav.getByRole('button')).toHaveText(['Dashboard','Buyers','MMU','Refunds','Telegram Import','Spreadsheet Sources','Settings']);
+ await expect(nav.getByRole('button')).toHaveText(['Dashboard','Buyers','MMU','Refunds','Buyer submissions','Telegram Import','Spreadsheet Sources','Settings']);
  await nav.getByRole('button',{name:'MMU',exact:true}).click();
  await page.getByLabel('MMU name',{exact:true}).fill('December test MMU');
  await page.getByLabel('Buyer names or usernames',{exact:true}).fill('@qye1dhds\nJasmine Lim\nNot a real buyer');
