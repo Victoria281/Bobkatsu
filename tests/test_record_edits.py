@@ -107,3 +107,27 @@ def test_normal_telegram_page_reads_only_ids_after_checkpoint(system):
     finally:
         repo.demo=True
     assert client.get_messages.call_args.kwargs=={'min_id':321,'max_id':401,'limit':100,'reverse':True}
+
+
+def test_bulk_billing_deletion_protects_purchased_items(system):
+    repo, client, headers, _ = system
+    repo.mutate(lambda db: [ingest(db, '101', message_id, BILL.replace('Old GO', name))
+                            for message_id, name in [(901, 'First GO'), (902, 'Second GO')]])
+    before = repo.snapshot()
+    source_ids = {stable(101, message_id) for message_id in (901, 902)}
+    removable = [bill for bill in before['Buyer_Bills'] if bill['source_message_id'] in source_ids]
+    assert len(removable) == 2
+    protected = get(before, 'Buyer_Bills', before['Items'][0]['buyer_bill_id'])
+    actions = [stage(bill, 'delete_billing') for bill in removable]
+    endpoint = '/api/buyers/101/record-edits'
+    response = client.post(endpoint, headers=headers, json={
+        'request_id': 'blocked-billing', 'actions': [*actions, stage(protected, 'delete_billing')],
+    })
+    assert response.status_code == 409
+    assert repo.snapshot() == before
+    response = client.post(endpoint, headers=headers, json={'request_id': 'bulk-billing', 'actions': actions})
+    assert response.status_code == 200, response.text
+    after = repo.snapshot()
+    assert after['Items'] == before['Items']
+    assert all(get(after, 'Buyer_Bills', bill['id'])['dismissed'] for bill in removable)
+    assert all(get(after, 'Source_Messages', source_id)['ignored'] for source_id in source_ids)

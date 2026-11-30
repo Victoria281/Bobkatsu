@@ -228,9 +228,9 @@ class Repository:
             row = conn.execute('SELECT payload FROM jobs WHERE id=?', (key,)).fetchone()
             return json.loads(row[0]) if row else None
 
-    def jobs(self):
+    def jobs(self, db=None):
         if self.remote_operations:
-            return sorted(records(self.snapshot(),'jobs'),key=lambda j:j.get('created_at',j.get('started_at','')),reverse=True)
+            return sorted(records(self.snapshot() if db is None else db,'jobs'),key=lambda j:j.get('created_at',j.get('started_at','')),reverse=True)
         with self.connection() as conn:
             return [json.loads(row[0]) for row in conn.execute('SELECT payload FROM jobs ORDER BY rowid DESC')]
 
@@ -248,11 +248,11 @@ class Repository:
             row = conn.execute(f'SELECT payload FROM {table} WHERE id=?', (str(key),)).fetchone()
             return json.loads(row[0]) if row else None
 
-    def operational_all(self, table):
+    def operational_all(self, table, db=None):
         if table not in ('buyer_sync', 'contacts', 'import_preferences'):
             raise ValueError('Invalid operational table')
         if self.remote_operations:
-            return records(self.snapshot(),table)
+            return records(self.snapshot() if db is None else db,table)
         with self.connection() as conn:
             return [json.loads(row[0]) for row in conn.execute(f'SELECT payload FROM {table}')]
 

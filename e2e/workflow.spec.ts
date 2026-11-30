@@ -426,3 +426,86 @@ test('bulk packing edit draft survives reload and failed save, then saves once a
  await page.screenshot({path:'data/qa-record-editor-saved.png',fullPage:true});
 });
 
+
+test('bulk billing selection protects purchases and shows save and refresh progress', async ({page}) => {
+ const ids = ['extra-billing-1','extra-billing-2'];
+ let posted: unknown;
+ let saving = false;
+ let releaseSave = () => {};
+ let releaseRefresh = () => {};
+ const saveGate = new Promise<void>(resolve => {releaseSave = resolve});
+ const refreshGate = new Promise<void>(resolve => {releaseRefresh = resolve});
+ await page.route('**/api/data', async route => {
+  const response = await route.fetch();
+  const data = await response.json();
+  if (saving) await refreshGate;
+  else data.tables.Buyer_Bills.push(...ids.map((id,index) => ({
+   id, revision: 1, buyer_id: '101', master_bill_id: 'b1',
+   billing_date: '2026-01-0'+(index+1), source_message_id: 'extra-source-'+id,
+  })));
+  await route.fulfill({response,json:data});
+ });
+ await page.route('**/api/buyers/101/record-edits', async route => {
+  posted = route.request().postDataJSON().actions;
+  await saveGate;
+  saving = true;
+  await route.fulfill({json:{saved_at:new Date().toISOString(),applied:2,reviewed:false}});
+ });
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
+ await page.getByText('Alyssa Tan',{exact:true}).click();
+ await page.getByRole('button',{name:'Edit messages',exact:true}).click();
+ const billing = page.locator('.billing-edit-list');
+ await expect(billing.getByText('Protected by purchased items').first()).toBeVisible();
+ await billing.getByRole('checkbox',{name:'Select all eligible billing messages'}).check();
+ await billing.getByRole('button',{name:'Queue billing deletions (2)',exact:true}).click();
+ await page.getByRole('button',{name:'Save all changes',exact:true}).click();
+ const toolbar = page.locator('.buyer-record-toolbar');
+ try {
+  await expect(toolbar.getByRole('status')).toContainText('Saving 2 changes');
+  await expect(toolbar.getByRole('progressbar')).toBeVisible();
+  await expect(toolbar.getByRole('button',{name:'Save all changes',exact:true})).toBeDisabled();
+  releaseSave();
+  await expect(toolbar.getByRole('status')).toContainText('Saved · refreshing records');
+ } finally {
+  releaseSave();
+  releaseRefresh();
+ }
+ await expect(toolbar.getByRole('status')).toContainText('All changes saved to server');
+ expect(posted).toEqual(ids.map(id => ({kind:'delete_billing',id,revision:1})));
+});
+
+test('missing-item photo uploads privately and is attached to the saved report', async ({page}) => {
+ let imageId: string|null;
+ await page.route('**/api/media/sign', route => route.fulfill({json:{
+  cloud_name:'test-cloud',api_key:'test-key',signature:'test-signature',
+  params:{timestamp:'123',public_id:'oshikatsu/test-photo',type:'authenticated',overwrite:'false'},
+ }}));
+ await page.route('https://api.cloudinary.com/v1_1/test-cloud/image/upload', async route => {
+  expect(route.request().postData()).toMatch(/name="type"\r\n\r\nauthenticated/);
+  await route.fulfill({headers:{'access-control-allow-origin':'*'},json:{public_id:'oshikatsu/test-photo'}});
+ });
+ await page.route('**/api/media/register', async route => {
+  expect(route.request().postDataJSON().public_id).toBe('oshikatsu/test-photo');
+  await route.fulfill({json:{id:imageId}});
+ });
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
+ await page.getByRole('tab',{name:'Add missing item',exact:true}).click();
+ await page.getByLabel('Username without @').fill('photo_reporter');
+ await page.getByRole('button',{name:'Continue to report'}).click();
+ await page.getByLabel('Description',{exact:true}).fill('Missing badge with photo');
+ imageId = await page.getByRole('combobox',{name:'Or existing reference photo'}).getByRole('option',{name:/shared demo illustration/}).getAttribute('value');
+ expect(imageId).toBeTruthy();
+ await page.getByLabel('Upload a reference photo to Cloudinary').setInputFiles({
+  name:'reference.png',mimeType:'image/png',buffer:Buffer.from('mock photo bytes'),
+ });
+ const request = page.waitForRequest('**/api/missing-inbox');
+ await page.getByRole('button',{name:'Add missing report'}).click();
+ expect((await request).postDataJSON().image_ids).toEqual([imageId!]);
+ await expect(page.getByRole('heading',{name:'Added',exact:true})).toBeVisible();
+});

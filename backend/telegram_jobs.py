@@ -37,10 +37,12 @@ class ManualJobs:
             state.update({k:buyer[k] for k in ('approval_status','excluded_from_import','exclusion_reason') if k in buyer})
         return state
 
-    def buyers(self):
-        db=self.repository.snapshot()
-        saved={s['id']:s for s in self.repository.operational_all('buyer_sync')}
-        jobs=self.repository.jobs()
+    def buyers(self, db=None, jobs=None):
+        if db is None:
+            db = self.repository.snapshot()
+        saved = {state['id']: state for state in self.repository.operational_all('buyer_sync', db)}
+        if jobs is None:
+            jobs = self.repository.jobs(db)
         return [{**buyer, **(saved.get(buyer['id']) or self.initial_state(buyer['id'],jobs,buyer))} for buyer in db['Buyers'] if not buyer.get('dismissed')]
 
     def eligible(self):

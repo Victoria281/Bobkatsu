@@ -128,3 +128,23 @@ def test_paginated_read_endpoints_use_shared_items(client):
     bill = client.get('/api/bills/'+buyer['items'][0]['master_bill_id']).json()
     assert buyer['items'][0] in bill['items']
     assert client.get('/api/items',params={'status':'missing'}).json()['total'] == 1
+
+
+def test_cloudinary_signature_matches_browser_form_values(client, monkeypatch):
+    from cloudinary.utils import api_sign_request
+
+    headers = login(client)
+    monkeypatch.setattr(module, 'cloud_setup', lambda: None)
+    monkeypatch.setenv('CLOUDINARY_API_SECRET', 'test-secret')
+    monkeypatch.setenv('CLOUDINARY_API_KEY', 'test-key')
+    monkeypatch.setenv('CLOUDINARY_CLOUD_NAME', 'test-cloud')
+    response = client.post('/api/media/sign', headers=headers, json={
+        'filename': 'reference.png', 'content_type': 'image/png', 'size': 10, 'file_hash': 'a'*64,
+    })
+    response.raise_for_status()
+    signed = response.json()
+    form = {key: str(value).lower() if isinstance(value, bool) else str(value)
+            for key, value in signed['params'].items()}
+    assert form['overwrite'] == 'false'
+    assert form['type'] == 'authenticated'
+    assert signed['signature'] == api_sign_request(form, 'test-secret')

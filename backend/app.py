@@ -122,9 +122,11 @@ def health():
 @app.get('/api/data')
 def data(auth=Depends(admin)):
     from .message_removal import visible_tables
-    tables=visible_tables(repo.snapshot())
-    tables['Buyers']=importer.buyers()
-    return {'tables': tables, 'jobs': repo.jobs(), 'demo': demo, 'statuses': STATES,
+    snapshot = repo.snapshot()
+    jobs = repo.jobs(snapshot)
+    tables = visible_tables(snapshot)
+    tables['Buyers'] = importer.buyers(snapshot, jobs)
+    return {'tables': tables, 'jobs': jobs, 'demo': demo, 'statuses': STATES,
             'workspace_key':stable('workspace',repo.demo,repo.sheet_id if not repo.demo else str(repo.directory.resolve()))}
 
 
@@ -627,6 +629,9 @@ class MediaRequest(Strict):
 def cloud_setup():
     if demo:
         raise HTTPException(409, 'Cloudinary uploads require live credentials. Demo never uploads private files.')
+    required = ('CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET')
+    if any(not os.getenv(name, '').strip() for name in required):
+        raise HTTPException(503, 'Cloudinary is not configured. Set its cloud name, API key and API secret on the backend.')
     import cloudinary
     cloudinary.config(cloud_name=os.environ['CLOUDINARY_CLOUD_NAME'], api_key=os.environ['CLOUDINARY_API_KEY'], api_secret=os.environ['CLOUDINARY_API_SECRET'], secure=True)
 
@@ -638,7 +643,8 @@ def sign_upload(body: MediaRequest, auth=Depends(admin)):
     existing = next((i for i in repo.snapshot()['Images'] if i['file_hash'] == body.file_hash), None)
     if existing:
         return {'existing': existing}
-    params = {'timestamp': int(time.time()), 'public_id': 'oshikatsu/' + uid(), 'type': 'authenticated', 'overwrite': False}
+    # Sign the exact multipart values sent by the browser, including overwrite=false.
+    params = {'timestamp': str(int(time.time())), 'public_id': 'oshikatsu/' + uid(), 'type': 'authenticated', 'overwrite': 'false'}
     return {'params': params, 'signature': cloudinary.utils.api_sign_request(params, os.environ['CLOUDINARY_API_SECRET']),
             'api_key': os.environ['CLOUDINARY_API_KEY'], 'cloud_name': os.environ['CLOUDINARY_CLOUD_NAME']}
 
