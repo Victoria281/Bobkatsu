@@ -168,3 +168,4 @@ footer{font-size:11px;color:#777;border-color:#e1e1e1;padding:22px 0;margin-top:
 .tracker-publish form{margin-top:8px}
 
 .fulfilled-group>summary{color:#777;background:#f3f3f3}.fulfilled-group{border-left:3px solid #aaa}.mmu-item-review{padding:8px 0;border-bottom:1px solid #ddd}.availability-editor{margin:5px 0 8px}.assumption-panel>summary{padding:14px;cursor:pointer}.evidence-text{white-space:pre-wrap;overflow-wrap:anywhere}.mmu-order>summary{padding:10px;cursor:pointer}.mmu-order .form-stack{max-width:420px}.mmu-item small{display:block}
+.intake-card pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}.intake-card label{display:grid;gap:6px;margin:10px 0}.tracker-publish .form-stack{min-width:220px;max-width:440px}.tracker-publish p{overflow-wrap:anywhere}

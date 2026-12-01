@@ -127,7 +127,7 @@ def health():
 @app.get('/api/version')
 def version():
     return {'commit':os.getenv('RENDER_GIT_COMMIT') or os.getenv('APP_COMMIT','local'),
-            'telegram_import_mode':'billing_only','packing_workflow':'mmu_v2'}
+            'telegram_import_mode':'billing_only','packing_workflow':'mmu_v2','tracker_workflow':'reviewed_photos_v1'}
 
 
 @app.get('/api/data')
@@ -771,12 +771,68 @@ def delete_image(key: str, auth=Depends(admin)):
 
 class TrackerVisibility(Strict):
     title: str = Field(default='', max_length=120)
+    status: str = Field(default='', max_length=80)
+    handling_note: str = Field(default='', max_length=500)
+    include_photo: bool = False
 
 
 @app.patch('/api/tracker/{kind}/{key}')
 def update_tracker_visibility(kind: Literal['missing', 'follow-up'], key: str, body: TrackerVisibility, auth=Depends(admin)):
     from .tracker import set_visibility
-    return repo.mutate(lambda db: set_visibility(db, kind, key, body.title.strip()))
+    if body.include_photo:
+        from .tracker_photos import verify_public_photo
+        from .tracker import TABLES as tracker_tables
+        verify_public_photo(get(repo.snapshot(),tracker_tables[kind],key).get('tracker_photo_copy_url',''))
+    return repo.mutate(lambda db: set_visibility(db,kind,key,body.title.strip(),body.status,body.handling_note.strip(),body.include_photo))
+
+
+class TrackerPhotoCopy(Strict):
+    image_id: str|None = None
+
+
+@app.post('/api/tracker/{kind}/{key}/copy-photo')
+def copy_tracker_photo(kind:Literal['missing','follow-up'],key:str,body:TrackerPhotoCopy|None=None,auth=Depends(admin)):
+    cloud_setup()
+    from .tracker_photos import copy_photo
+    return copy_photo(repo,kind,key,body.image_id if body else None)
+
+
+@app.post('/api/tracker/{kind}/{key}/discard-original')
+def discard_tracker_photo(kind:Literal['missing','follow-up'],key:str,auth=Depends(admin)):
+    from .tracker_photos import discard_original
+    return discard_original(repo,kind,key)
+
+
+class IntakeStage(Strict):
+    source: Literal['telegram_topic'] = 'telegram_topic'
+    source_key: str = Field(min_length=1,max_length=200)
+    submission_id: str = Field(min_length=1,max_length=200)
+    username: str = Field(default='',max_length=65)
+    kind: Literal['Missing item','Refund follow-up'] = 'Missing item'
+    description: str = Field(min_length=1,max_length=20000)
+    report_name: str = Field(default='',max_length=120)
+    reference: str = Field(default='',max_length=500)
+    evidence: dict
+    association_uncertain: bool = False
+    image_ids: list[str] = Field(default_factory=list,max_length=20)
+
+
+class IntakeApprove(Strict):
+    revision: int
+    username: str = Field(min_length=3,max_length=65)
+    buyer_id: str|None = None
+
+
+@app.post('/api/tracker/intake/stage')
+def stage_intake(body:IntakeStage,auth=Depends(admin)):
+    from .report_intake import stage_record
+    return repo.mutate(lambda db:stage_record(db,body.model_dump()))
+
+
+@app.post('/api/tracker/intake/{key}/approve')
+def approve_intake(key:str,body:IntakeApprove,auth=Depends(admin)):
+    from .report_intake import approve_record
+    return repo.mutate(lambda db:approve_record(db,key,body.revision,body.username,body.buyer_id))
 
 
 def run_tracker_sync(operation):

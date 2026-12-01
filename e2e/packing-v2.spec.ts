@@ -27,6 +27,7 @@ test('hashtag search, partial packing, sent history, handover and assumption con
  let data=await (await page.request.get('/api/data')).json();let entry=data.tables.MMU_Buyers.find((e:any)=>e.buyer_id==='101');
  expect(entry.message_sent_at).toBeUndefined();
  await page.getByRole('button',{name:'Save draft',exact:true}).click();
+ await expect(page.getByRole('status')).toContainText('Packing draft saved.');
  await page.getByRole('button',{name:'Mark message sent',exact:true}).click();
  await expect(page.getByRole('status')).toContainText('Message marked sent');
  data=await (await page.request.get('/api/data')).json();entry=data.tables.MMU_Buyers.find((e:any)=>e.id===entry.id);

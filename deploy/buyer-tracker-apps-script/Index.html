@@ -35,7 +35,7 @@ textarea{resize:vertical}form button{justify-self:start} .hint{font-size:.9rem;c
    <label>Telegram username<input name="username" placeholder="@username" maxlength="65" autocomplete="off" required></label>
    <button type="submit">Search reports</button>
   </form>
-  <p class="hint">Anyone who knows a username can see its report statuses.</p>
+  <p class="hint">Anyone who knows a username can see its report name and status, approved handling notes and any explicitly published photo. Private descriptions and original photos stay private.</p>
   <p id="lookupStatus" role="status"></p>
   <div id="results"></div>
  </section>
@@ -44,7 +44,11 @@ textarea{resize:vertical}form button{justify-self:start} .hint{font-size:.9rem;c
   <form id="report">
    <label>Telegram username<input name="username" placeholder="@username" maxlength="65" autocomplete="off" required></label>
    <label>Report type<select name="type"><option>Missing item</option><option>Refund follow-up</option></select></label>
-   <label>What should we check?<textarea name="description" maxlength="1000" rows="4" required></textarea></label>
+   <label>Public-safe report name<input name="reportName" maxlength="120" required placeholder="E.g. Missing badge from CF23"></label>
+   <p class="hint">Anyone who knows your username can see this name and the report status. Do not put private or payment details in the name.</p>
+   <label>Private description<textarea name="description" maxlength="1000" rows="4" required></textarea></label>
+   <label>Optional photo (one JPG or PNG, up to 2 MB)<input name="photoFile" type="file" accept="image/jpeg,image/png"></label>
+   <p class="hint">The original photo is private. Staff may ask you before including an approved copy in a public update.</p>
    <div hidden><input name="website" tabindex="-1" autocomplete="off"></div>
    <p class="hint">Include the item and order reference if available. Keep payment details out of this form.</p>
    <button type="submit">Send report</button>
@@ -106,19 +110,32 @@ lookup.onsubmit = event => {
       status.className = 'status';
       status.textContent = row.status;
       card.append(title, meta, status);
+      if (row.note) {const note=document.createElement('p');note.textContent=row.note;card.append(note);}
+      if (row.photo && /^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//.test(row.photo)) {
+        const link=document.createElement('a');link.href=row.photo;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Open approved photo (anyone with this URL can view it)';card.append(link);
+      }
       results.append(card);
     }
   });
 };
 
-report.onsubmit = event => {
+report.onsubmit = async event => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(report));
+  const file=report.elements.photoFile.files[0];delete values.photoFile;
+  if (file) {
+    if (!['image/jpeg','image/png'].includes(file.type) || file.size>2097152) {reportStatus.textContent='Choose one JPG or PNG up to 2 MB.';return;}
+    try {
+      const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=reject;reader.readAsDataURL(file);});
+      values.photo={mime:file.type,data};
+    }catch {reportStatus.textContent='Could not read the photo. Please select it again.';return;}
+  }
   const key = JSON.stringify(values);
   if (!pendingSubmission || pendingSubmission.key !== key) pendingSubmission = {key, id: crypto.randomUUID()};
   request(report, reportStatus, 'Sending report…', 'submitBuyerReport', {...values, id: pendingSubmission.id}, () => {
     pendingSubmission = undefined;
     report.elements.description.value = '';
+    report.elements.reportName.value='';report.elements.photoFile.value='';
     reportStatus.classList.add('success');
     reportStatus.textContent = '✓ Report received. We’ll review it before publishing an update.';
   });

@@ -426,7 +426,7 @@ test('bulk packing edit draft survives reload and failed save, then saves once a
  await page.route('**/api/data',async route=>{const response=await route.fetch(),data=await response.json();data.tables.Packing_Notifications.push(...records.filter(p=>!removed.has(p.id)));await route.fulfill({response,json:data})});
  await page.route('**/api/buyers/101/record-edits',async route=>{const body=route.request().postDataJSON();if(!body.actions.length){await route.continue();return}saves++;if(rejectFirst){rejectFirst=false;await route.fulfill({status:503,json:{detail:'Temporary save failure. Retry.'}});return}for(const action of body.actions)removed.add(action.id);await route.fulfill({json:{saved_at:new Date().toISOString(),applied:body.actions.length,reviewed:false}})});
  page.on('dialog',dialog=>dialog.accept());
- const openBuyer=async()=>{await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();await page.getByText('Alyssa Tan',{exact:true}).click()};
+ const openBuyer=async()=>{await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();await expect(page.getByRole('heading',{name:'Buyers',exact:true})).toBeVisible();await page.getByText('Alyssa Tan',{exact:true}).click();await expect(page.getByRole('heading',{name:'Buyer profile',exact:true})).toBeVisible()};
  await page.goto('/');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await openBuyer();
  await page.getByRole('button',{name:'Edit messages',exact:true}).click();
  await page.getByRole('textbox',{name:'Search packing messages',exact:true}).fill('Billing notice');

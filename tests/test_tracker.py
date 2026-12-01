@@ -42,7 +42,7 @@ def test_tracker_export_writes_literal_rows_and_protects_dedicated_tab(monkeypat
         'range': {'sheetId': 1}, 'description': PROTECTION, 'warningOnly': False, 'editors': {'users': [email]},
     }
     row = write['updateCells']['rows'][3]['values']
-    assert [cell['userEnteredValue']['stringValue'] for cell in row] == ['buyer1', 'Follow-up', '=1+1', 'Received', '', '']
+    assert [cell['userEnteredValue']['stringValue'] for cell in row] == ['buyer1', 'Follow-up', '=1+1', 'Received', '', '', '', '']
     google.get.return_value.execute.return_value['sheets'][0]['properties']['title'] = TAB_NAME
     google.values.return_value.get.return_value.execute.return_value = {'values': [['Existing data']]}
     with pytest.raises(ValueError, match='expected protection'):

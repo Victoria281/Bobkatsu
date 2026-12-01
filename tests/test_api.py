@@ -167,7 +167,7 @@ def test_tracker_visibility_requires_admin_and_controls_static_export(client):
     assert client.patch(path, headers=headers, json={'title': 'Badge'}).status_code == 200
     assert tracker_entries(module.repo.snapshot()) == [{
         'username': 'qye1dhds', 'title': 'Badge', 'type': 'Missing item',
-        'status': 'Prioritized for next MMU', 'reported_on': '2026-11-30',
+        'status': 'Prioritized for next MMU', 'reported_on': '2026-11-30', 'handling_note':'', 'photo_url':'',
     }]
     client.patch(path, headers=headers, json={'title': ''}).raise_for_status()
     assert tracker_entries(module.repo.snapshot()) == []

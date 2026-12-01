@@ -21,8 +21,9 @@ USERNAME = re.compile(r'[A-Za-z0-9_.]{3,64}')
 TAB_NAME = 'Buyer tracker export'
 PROTECTION = 'Bobkatsu managed buyer tracker export'
 EXPORT_LOCK = Lock()
-COLUMN_WIDTHS = (150, 120, 280, 215, 110, 260)
-HEADER = ['Telegram username', 'Report type', 'Report', 'Status', 'Reported on', 'Submission ID']
+COLUMN_WIDTHS = (150, 120, 280, 215, 110, 260, 300, 260)
+HEADER = ['Telegram username', 'Report type', 'Report', 'Status', 'Reported on', 'Submission ID', 'Handling note', 'Photo URL']
+PUBLIC_STATUSES = ('Reported', 'Under review', 'Under follow-up', 'Prioritized for next MMU', 'Packed for MMU', 'Resolved', 'Refund pending', 'Refunded', 'Closed')
 
 
 def color(red, green, blue):
@@ -49,14 +50,14 @@ def export_rows(entries):
         return {'values': cells}
 
     result = [
-        row(['✦ Oshikatsu World', '', 'Buyer report tracker', '', '', ''], burgundy, True, white, size=13),
-        row(['Find your username', '', 'Use Find in Google Sheets', '', '', ''], muted),
+        row(['✦ Oshikatsu World', '', 'Buyer report tracker', '', '', '', '', ''], burgundy, True, white, size=13),
+        row(['Find your username', 'reviewed_photos_v1', 'Use Find in Google Sheets', '', '', '', '', ''], muted),
         row(HEADER, burgundy, True, white),
     ]
     for index, entry in enumerate(entries):
         status = entry['status']
         emphasis = gold if status == 'Prioritized for next MMU' else green if status in ('Packed for MMU', 'Resolved') else None
-        result.append(row([entry[key] for key in ('username', 'type', 'title', 'status', 'reported_on')] + [entry.get('submission_id', '')],
+        result.append(row([entry[key] for key in ('username', 'type', 'title', 'status', 'reported_on')] + [entry.get('submission_id', ''),entry.get('handling_note',''),entry.get('photo_url','')],
                           white if index % 2 == 0 else muted, status_color=emphasis))
     return result
 
@@ -66,12 +67,16 @@ def username_key(value):
     return value.strip().removeprefix('@').lower()
 
 
-def set_visibility(db, kind, key, title):
+def set_visibility(db, kind, key, title, status='', handling_note='', include_photo=False):
     record = get(db, TABLES[kind], key)
     if record.get('dismissed'):
         raise ValueError('This report was removed')
-    record.update(tracker_title=title, updated_at=now())
-    return {'title': title}
+    if status and status not in PUBLIC_STATUSES:raise ValueError('Choose a buyer-safe status')
+    if include_photo and not record.get('tracker_photo_copy_url'):raise ValueError('Copy and verify the approved photo before publishing it')
+    record.update(tracker_title=title,tracker_status=status,tracker_handling_note=handling_note,
+                  tracker_include_photo=include_photo,updated_at=now(),revision=record.get('revision',1)+1)
+    if title:record.update(staff_reviewed_at=now(),staff_reviewed_by='admin',report_verification='reviewed')
+    return {'title':title}
 
 
 def reported_date(record):
@@ -103,8 +108,12 @@ def tracker_entries(db):
             status = STATUS.get(record.get('status'), 'Reported')
             if kind == 'missing' and record.get('status') == 'open':
                 status = 'Prioritized for next MMU' if record.get('priority') == 'urgent' else 'Under follow-up'
+            if kind=='follow-up' and record.get('kind')=='refund':
+                status={'pending':'Refund pending','in_progress':'Refund pending','completed':'Refunded','cancelled':'Closed'}.get(record.get('status'),status)
             entries.append({'username': name, 'type': 'Missing item' if kind == 'missing' else 'Follow-up',
-                            'title': title, 'status': status, 'reported_on': reported_date(record)})
+                            'title': title, 'status': record.get('tracker_status') or status, 'reported_on': reported_date(record),
+                            'handling_note':record.get('tracker_handling_note',''),
+                            'photo_url':record.get('tracker_photo_copy_url','') if record.get('tracker_include_photo') else ''})
             if record.get('id') in receipts:
                 entries[-1]['submission_id'] = receipts[record['id']]
     return sorted(entries, key=lambda row: row['reported_on'], reverse=True)
@@ -196,6 +205,15 @@ def sync_export(repo, spreadsheet_id, *, service_factory=None):
                                           'rows': rows,
                                           'fields': 'userEnteredValue,userEnteredFormat'}})
         service.batchUpdate(spreadsheetId=spreadsheet_id, body={'requests': requests}).execute()
+        exported_photos={entry['photo_url'] for entry in entries if entry.get('photo_url')}
+        if exported_photos:
+            def acknowledge(current):
+                for table in TABLES.values():
+                    for record in current[table]:
+                        if record.get('tracker_include_photo') and record.get('tracker_photo_copy_url') in exported_photos:
+                            record['tracker_photo_exported_url']=record['tracker_photo_copy_url']
+            # Only acknowledge a successful export. Avoid repeated identical writes.
+            if any(r.get('tracker_include_photo') and r.get('tracker_photo_copy_url') in exported_photos and r.get('tracker_photo_exported_url')!=r.get('tracker_photo_copy_url') for t in TABLES.values() for r in db[t]):repo.mutate(acknowledge)
         published = sum(bool(record.get('tracker_title')) and not record.get('dismissed')
                         for table in TABLES.values() for record in db[table])
         return {'exported': len(entries), 'skipped': published - len(entries), 'url': f'https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit#gid={sheet_id}'}
@@ -211,9 +229,9 @@ def import_submissions(repo, spreadsheet_id, *, service_factory=None):
     meta = service.get(spreadsheetId=spreadsheet_id, fields='sheets(properties(title))').execute()
     if not any(sheet['properties']['title'] == INBOX_NAME for sheet in meta.get('sheets', [])):
         raise ValueError('Set up the Buyer submissions tab from Apps Script before syncing.')
-    rows = service.values().get(spreadsheetId=spreadsheet_id, range=f"'{INBOX_NAME}'!A:F",
+    rows = service.values().get(spreadsheetId=spreadsheet_id, range=f"'{INBOX_NAME}'!A:H",
                                 valueRenderOption='UNFORMATTED_VALUE').execute().get('values', [])
-    if not rows or rows[0] != INBOX_HEADER:
+    if not rows or rows[0][:6] != INBOX_HEADER or rows[0][6:] not in ([], ['Report name','Drive photo ID']):
         raise ValueError('The Buyer submissions headers do not match the Apps Script inbox.')
     return repo.mutate(lambda db: apply_submissions(db, spreadsheet_id, rows[1:]))
 
@@ -231,10 +249,10 @@ def apply_submissions(db, spreadsheet_id, rows):
     for row_number, row in enumerate(rows, start=2):
         if not any(row):
             continue
-        if len(row) != 6 or not all(isinstance(row[index], str) for index in (0, 2, 3, 4, 5)):
+        if len(row) < 6 or len(row)>8 or not all(isinstance(row[index], str) for index in (0, 2, 3, 4, 5)):
             result['skipped_rows'].append(row_number)
             continue
-        submission, _, username, kind, description, status = row
+        submission, received, username, kind, description, status = row[:6]
         try:
             submission = str(UUID(submission))
         except ValueError:
@@ -248,20 +266,18 @@ def apply_submissions(db, spreadsheet_id, rows):
                 or not 1 <= len(description) <= 1000 or status != 'Needs review'):
             result['skipped_rows'].append(row_number)
             continue
-        try:
-            buyer, _ = find_buyer(db, username)
+        from .report_intake import stage_record,approve_record
+        staged=stage_record(db,{'source':'apps_script','source_key':spreadsheet_id,'submission_id':submission,
+            'username':username,'kind':kind,'description':description,'report_name':str(row[6]).strip()[:120] if len(row)>6 else '',
+            'drive_photo_id':str(row[7]).strip() if len(row)>7 else '',
+            'evidence':{'sheet_row':row_number,'received_at':received},'image_ids':[]})
+        if staged['status']=='applied':
+            result['already_imported']+=1
+            continue
+        try:approve_record(db,staged['id'],staged['revision'],username,None,reviewed=False)
         except ValueError:
             result['skipped_rows'].append(row_number)
             continue
-        if kind == 'Missing item':
-            report = create_report(db, buyer['id'], {'description': description, 'quantity': 1, 'priority': 'informed'})
-        else:
-            report = save_followup(db, buyer, {'description': description, 'kind': 'refund', 'item_ids': [],
-                                               'reference': '', 'whole_order': False, 'amount': None, 'notes': ''})
-        report['report_source'] = 'buyer_tracker_submission'
-        add(db, 'Import_Logs', job_type='buyer_tracker_submission', buyer_id=buyer['id'],
-            source_spreadsheet_id=spreadsheet_id, submission_id=submission, report_id=report['id'],
-            completed_at=now())
         imported_ids.add(submission)
         result['imported'] += 1
     return result
