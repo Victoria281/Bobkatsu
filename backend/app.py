@@ -133,12 +133,24 @@ def version():
 @app.get('/api/data')
 def data(auth=Depends(admin)):
     from .message_removal import visible_tables
-    snapshot = repo.snapshot()
-    jobs = repo.jobs(snapshot)
-    tables = visible_tables(snapshot)
-    tables['Buyers'] = importer.buyers(snapshot, jobs)
-    return {'tables': tables, 'jobs': jobs, 'demo': demo, 'statuses': STATES,
-            'workspace_key':stable('workspace',repo.demo,repo.sheet_id if not repo.demo else str(repo.directory.resolve()))}
+    import json,tempfile
+    from fastapi.responses import StreamingResponse
+    spool=tempfile.SpooledTemporaryFile(max_size=256*1024,mode='w+b')
+    def encode(snapshot):
+        jobs=repo.jobs(snapshot);tables=visible_tables(snapshot)
+        tables['Buyers']=importer.buyers(snapshot,jobs)
+        result={'tables':tables,'jobs':jobs,'demo':demo,'statuses':STATES,
+                'workspace_key':stable('workspace',repo.demo,repo.sheet_id if not repo.demo else str(repo.directory.resolve()))}
+        for chunk in json.JSONEncoder(ensure_ascii=False,separators=(',',':')).iterencode(result):spool.write(chunk.encode('utf-8'))
+        spool.seek(0)
+    try:repo.read(encode)
+    except Exception:
+        spool.close();raise
+    def chunks():
+        try:
+            while chunk:=spool.read(65536):yield chunk
+        finally:spool.close()
+    return StreamingResponse(chunks(),media_type='application/json')
 
 
 def list_endpoint(table):

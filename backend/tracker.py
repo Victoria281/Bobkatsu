@@ -159,7 +159,12 @@ def repair_export_tab(service, spreadsheet_id, tab, email):
 def sync_export(repo, spreadsheet_id, *, service_factory=None):
     service, email = tracker_service(repo, spreadsheet_id, service_factory)
     with EXPORT_LOCK:
-        db = repo.snapshot()
+        def projection(current):
+            fields={'id','username','dismissed','buyer_id','tracker_title','status','kind','priority','reported_at','created_on','created_at','tracker_status','tracker_handling_note','tracker_include_photo','tracker_photo_copy_url','tracker_photo_exported_url','job_type','report_id','submission_id'}
+            return {table:[{key:value for key,value in row.items() if key in fields} for row in current[table]
+                           if table!='Import_Logs' or row.get('job_type')=='buyer_tracker_submission']
+                    for table in ('Buyers','Discrepancies','Buyer_Followups','Import_Logs')}
+        db = repo.read(projection) if hasattr(repo,'read') else projection(repo.snapshot())
         entries = tracker_entries(db)
         rows = export_rows(entries)
         sheets = service.get(spreadsheetId=spreadsheet_id, fields='sheets(properties,protectedRanges)').execute().get('sheets', [])

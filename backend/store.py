@@ -92,15 +92,22 @@ class Repository:
     def _read(self):
         if self.demo:
             return {**empty(), **json.loads((self.directory / 'demo.json').read_text(encoding='utf-8'))}
-        result = retry(lambda: self.service.values().batchGet(
-            spreadsheetId=self.sheet_id, ranges=[f"'{t}'!A2:C" for t in TABLES]).execute())
         db = empty()
-        for table, value_range in zip(TABLES, result.get('valueRanges', [])):
-            for row in value_range.get('values', []):
-                if len(row) >= 3:
-                    payload = json.loads(row[2])
-                    payload['id'], payload['revision'] = str(row[0]), int(row[1])
-                    db[table].append(payload)
+        meta=retry(lambda:self.service.get(spreadsheetId=self.sheet_id,fields='sheets.properties').execute())
+        limits={s['properties']['title']:s['properties']['gridProperties']['rowCount'] for s in meta['sheets']}
+        pending=[(table,2) for table in TABLES if limits.get(table,0)>=2]
+        while pending:
+            batch,pending=pending[:8],pending[8:]
+            ranges=[f"'{table}'!A{start}:C{min(start+499,limits[table])}" for table,start in batch]
+            result=retry(lambda:self.service.values().batchGet(spreadsheetId=self.sheet_id,ranges=ranges).execute())
+            for (table,start),value_range in zip(batch,result.get('valueRanges',[])):
+                rows=value_range.get('values',[])
+                for row in rows:
+                    if len(row)>=3:
+                        payload=json.loads(row[2]);row[2]='' # release raw JSON as each row is decoded
+                        payload['id'],payload['revision']=str(row[0]),int(row[1]);db[table].append(payload)
+                if len(rows)==500 and start+500<=limits[table]:pending.append((table,start+500))
+            del result
         return db
 
     def _write(self, db, tables=None):
@@ -113,17 +120,26 @@ class Repository:
         meta = retry(lambda: self.service.get(spreadsheetId=self.sheet_id, fields='sheets.properties').execute())
         ids = {s['properties']['title']: s['properties'] for s in meta['sheets']}
         requests = []
+        baseline=getattr(self.active,'before',None)
         for table in tables if tables is not None else TABLES:
-            rows = [['id', 'revision', 'payload']] + [[r['id'], str(r.get('revision', 1)), json.dumps(r, ensure_ascii=False)] for r in db[table]]
-            if any(len(str(cell)) > 49000 for row in rows for cell in row):
-                raise ValueError('Record exceeds Sheets cell size limit; split the source before importing.')
             props = ids[table]
-            if props['gridProperties']['rowCount'] < len(rows):
-                requests.append({'appendDimension': {'sheetId': props['sheetId'], 'dimension': 'ROWS', 'length': len(rows) - props['gridProperties']['rowCount']}})
-            requests.append({'updateCells': {
-                'range': {'sheetId': props['sheetId'], 'startRowIndex': 0, 'startColumnIndex': 0, 'endColumnIndex': 3},
-                'rows': [{'values': [{'userEnteredValue': {'stringValue': str(c)}} for c in row]} for row in rows],
-                'fields': 'userEnteredValue'}})
+            if props['gridProperties']['rowCount'] < len(db[table])+1:
+                requests.append({'appendDimension': {'sheetId': props['sheetId'], 'dimension': 'ROWS', 'length': len(db[table])+1-props['gridProperties']['rowCount']}})
+            old=baseline[table] if baseline is not None else []
+            changed=[i for i,row in enumerate(db[table]) if baseline is None or i>=len(old) or row!=old[i]]
+            # Header plus contiguous changed runs; untouched historical rows are not serialized again.
+            runs=[(0,[['id','revision','payload']])]
+            for i in changed:
+                row=db[table][i];cells=[row['id'],str(row.get('revision',1)),json.dumps(row,ensure_ascii=False)]
+                if any(len(str(cell))>49000 for cell in cells):raise ValueError('Record exceeds Sheets cell size limit; split the source before importing.')
+                if runs[-1][0]+len(runs[-1][1])==i+1:runs[-1][1].append(cells)
+                else:runs.append((i+1,[cells]))
+            for start,rows in runs:
+                request={'range':{'sheetId':props['sheetId'],'startRowIndex':start,'startColumnIndex':0,'endColumnIndex':3},'rows':[{'values':[{'userEnteredValue':{'stringValue':str(c)}} for c in row]} for row in rows],'fields':'userEnteredValue'}
+                if baseline is not None:request['range']['endRowIndex']=start+len(rows)
+                requests.append({'updateCells':request})
+            if baseline is not None and len(old)>len(db[table]):
+                requests.append({'updateCells':{'range':{'sheetId':props['sheetId'],'startRowIndex':len(db[table])+1,'endRowIndex':len(old)+1,'startColumnIndex':0,'endColumnIndex':3},'fields':'userEnteredValue'}})
         def submit():
             # Leave headroom under the per-user Sheets write quota, including job-control writes.
             delay = 1.3-(time.monotonic()-self.last_remote_write)
@@ -156,13 +172,29 @@ class Repository:
                 self.cache, self.cached_at = self._read(), time.monotonic()
             return copy.deepcopy(self.cache)
 
+    def read(self,operation):
+        """Project/encode under the writer lock without copying the workbook.
+
+        Callbacks must not mutate records or return references into the cache.
+        """
+        active=getattr(self.active,'db',None)
+        if active is not None:return operation(active)
+        with self.lock,portalocker.Lock(str(self.directory/'writer.lock'),timeout=60):
+            self._recover()
+            if self.cache is None or time.monotonic()-self.cached_at>30:
+                self.cache,self.cached_at=self._read(),time.monotonic()
+            return operation(self.cache)
+
     def mutate(self, operation):
         active = getattr(self.active, 'db', None)
         if active is not None:
             return operation(active)
         with self.lock, portalocker.Lock(str(self.directory / 'writer.lock'), timeout=60):
             self._recover()
-            db = copy.deepcopy(self.cache) if self.remote_operations and self.cache is not None and time.monotonic()-self.cached_at < 30 else self._read()
+            if self.remote_operations:
+                if self.cache is None or time.monotonic()-self.cached_at>=30:self.cache,self.cached_at=self._read(),time.monotonic()
+                db=copy.deepcopy(self.cache)
+            else:db=self._read()
             if self.remote_operations:
                 return self._remote_mutate(db, operation)
             result = operation(db)
@@ -176,7 +208,7 @@ class Repository:
             return copy.deepcopy(result)
 
     def _remote_mutate(self, db, operation):
-        before = copy.deepcopy(db)
+        before = self.cache
         self.active.db = db
         try:
             result = operation(db)
@@ -184,7 +216,7 @@ class Repository:
             del self.active.db
         changed = [table for table in TABLES if before[table] != db[table]]
         if not changed:
-            self.cache, self.cached_at = copy.deepcopy(db), time.monotonic()
+            self.cache, self.cached_at = db, time.monotonic()
             return copy.deepcopy(result)
         receipt = {'id':str(uuid4()), 'revision':1, 'committed_at':datetime.now(timezone.utc).isoformat()}
         db['Write_Receipts'] = [*db['Write_Receipts'][-99:], receipt]
@@ -192,6 +224,7 @@ class Repository:
             changed.append('Write_Receipts')
         try:
             # All business changes, operational changes and the commit receipt are one atomic batch.
+            self.active.before=before
             self._write(db, tables=changed)
         except Exception:
             self.cache = None
@@ -200,7 +233,9 @@ class Repository:
             if not any(r['id'] == receipt['id'] for r in confirmed['Write_Receipts']):
                 raise
             db = confirmed
-        self.cache, self.cached_at = copy.deepcopy(db), time.monotonic()
+        finally:
+            del self.active.before
+        self.cache, self.cached_at = db, time.monotonic()
         if {'Buyers', 'Discrepancies', 'Buyer_Followups'}.intersection(changed):
             self.tracker_dirty.set()
         return copy.deepcopy(result)

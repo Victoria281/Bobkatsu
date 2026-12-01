@@ -286,7 +286,10 @@ def test_real_sheets_row_adapter_roundtrips_chunked_jobs(tmp_path,monkeypatch):
     written=call['body']['requests'][0]['updateCells']['rows']
     values=[[cell['userEnteredValue']['stringValue'] for cell in row['values']] for row in written[1:]]
     ranges=[{'values':values if t=='Remote_Operations' else []} for t in TABLES]
-    service.values.return_value.batchGet.return_value.execute.return_value={'valueRanges':ranges}
+    def read_ranges(**kwargs):
+        lookup=dict(zip(TABLES,ranges))
+        return SimpleNamespace(execute=lambda:{'valueRanges':[copy.deepcopy(lookup[r.split("'")[1]]) for r in kwargs['ranges']]})
+    service.values.return_value.batchGet.side_effect=read_ranges
     second=Repository(tmp_path/'completely-new',demo=False)
     second._service=service
     assert second.job('large')==job
