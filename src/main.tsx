@@ -4,6 +4,7 @@ import {LayoutDashboard,Users,ReceiptText,PackageCheck,CalendarDays,TriangleAler
 import {api,buyerMatches,currency,date,eligible,Item,label,outstanding,quantity,Row,states,Tables,buyerFlags,orderIncoming} from './model';
 import './style.css';
 import './portal.css';
+import './care.css';
 import {TrackerSettings} from './TrackerControls';
 import {OrderArrivals} from './OrderArrivals';
 import {SubmissionStatus} from './SubmissionStatus';

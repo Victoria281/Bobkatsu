@@ -236,7 +236,7 @@ test('MMU roster opens packing tab, generates a partial message and tracks packe
  await page.getByRole('combobox',{name:'Or existing reference photo',exact:true}).selectOption({index:1});
  await page.getByRole('button',{name:'Save missing report',exact:true}).click();
  await expect(page.locator('.urgent-pack')).toContainText('Urgent badge replacement');
- await expect(page.locator('.urgent-pack img')).toBeVisible();
+ await expect(page.locator('.urgent-pack img').first()).toBeVisible();
  const urgent=page.getByRole('checkbox',{name:'Pack missing report Urgent badge replacement',exact:true});
  const replacement=page.locator('.urgent-pack>.padded').filter({hasText:'Urgent badge replacement'});
  await replacement.locator('summary').click();
@@ -285,7 +285,8 @@ test('mobile missing-report tab creates a not-imported buyer and reuses it for l
  await page.getByRole('button',{name:'Visit buyer · Order handling',exact:true}).click();
  await expect(page.getByRole('tab',{name:'Order handling',exact:true})).toHaveAttribute('aria-selected','true');
  await expect(page.locator('.missing-reports')).toContainText('Missing old badge, pack next MMU');
- await page.getByRole('button',{name:'Preview missing item reference photo'}).first().click();
+ await page.getByRole('button',{name:'Open report photo',exact:true}).first().scrollIntoViewIfNeeded();
+ await page.getByRole('button',{name:'Open report photo',exact:true}).first().click();
  const photo=page.getByRole('dialog',{name:'Missing item reference photo'});
  await expect(photo.locator('img')).toBeVisible();
  await page.mouse.click(2,2);
@@ -320,7 +321,7 @@ test('Follow up contains refund requests and missing reports without mail orders
  await page.getByLabel('Type the item / follow-up',{exact:true}).fill('Typed old badge refund');
  await page.getByLabel('Amount (optional)',{exact:true}).fill('6');
  await page.getByRole('button',{name:'Add follow-up',exact:true}).click();
- await expect(page.locator('.followup-card').filter({hasText:'Typed old badge refund'})).toBeVisible();
+ await expect(page.locator('.care-report').filter({hasText:'Typed old badge refund'})).toBeVisible();
  await page.getByRole('tab',{name:'Missing-item reports',exact:true}).click();
  await page.getByRole('button',{name:'Add missing-item report',exact:true}).click();
  await page.getByLabel('Username without @',{exact:true}).fill('followup_claim_buyer');
@@ -328,8 +329,8 @@ test('Follow up contains refund requests and missing reports without mail orders
  await page.getByLabel('Description',{exact:true}).fill('Missing keychain reported from Follow up');
  await page.getByRole('button',{name:'Add missing report',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Added',exact:true})).toBeVisible();
- await page.getByRole('button',{name:'Back to missing-item reports',exact:true}).first().click();
- await expect(page.locator('.missing-note').filter({hasText:'Missing keychain reported from Follow up'})).toBeVisible();
+ await page.getByRole('button',{name:'Back to follow-ups',exact:true}).first().click();
+ await expect(page.locator('.care-report').filter({hasText:'Missing keychain reported from Follow up'})).toBeVisible();
  await page.setViewportSize({width:390,height:844});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
 });
@@ -414,10 +415,10 @@ test('report wizard identifies multiple purchased items by hashtag on mobile',as
  const notes=page.locator('.missing-reports .missing-note');
  const acrylic=notes.filter({has:page.locator('p').filter({hasText:'Acrylic stand'})}).last();
  await expect(acrylic).toContainText('#thaibookfair');
- await expect(acrylic.locator('img')).toBeVisible();
+ await acrylic.scrollIntoViewIfNeeded();await expect(acrylic.locator('.care-photo img')).toBeVisible();
  const tote=notes.filter({has:page.locator('p').filter({hasText:'Unsleep tote bag'})}).last();
  await expect(tote).toContainText('#unsleep');
- await expect(tote.locator('img')).toBeVisible();
+ await tote.scrollIntoViewIfNeeded();await expect(tote.locator('.care-photo img')).toBeVisible();
 });
 
 test('bulk packing edit draft survives reload and failed save, then saves once and marks buyer reviewed',async({page})=>{

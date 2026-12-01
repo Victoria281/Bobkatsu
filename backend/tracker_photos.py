@@ -36,6 +36,20 @@ def verify_public_photo(url):
             raise ValueError('The approved Cloudinary copy does not open; original retained')
         first=next(response.iter_content(32),b'');image_mime(first)
 
+def original_photo(repo,kind,key):
+    fields=('drive_photo_id','drive_photo_discarded_at')
+    record=repo.read(lambda db:{field:get(db,TABLES[kind],key).get(field) for field in fields})
+    if not record.get('drive_photo_id') or record.get('drive_photo_discarded_at'):raise ValueError('No private Drive original is available')
+    from googleapiclient.http import MediaIoBaseDownload
+    service=drive_service();check_drive_file(service,record['drive_photo_id'])
+    buffer=io.BytesIO();download=MediaIoBaseDownload(buffer,service.files().get_media(fileId=record['drive_photo_id'],supportsAllDrives=True),chunksize=256*1024)
+    done=False
+    while not done:
+        _,done=download.next_chunk()
+        if buffer.tell()>MAX_PHOTO:raise ValueError('Photo exceeds 2 MB')
+    data=buffer.getvalue()
+    return data,image_mime(data)
+
 def copy_photo(repo,kind,key,image_id=None):
     record=get(repo.snapshot(),TABLES[kind],key)
     if record.get('tracker_photo_copy_url') and (image_id is None or record.get('tracker_photo_source_id')==image_id):

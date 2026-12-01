@@ -10,10 +10,10 @@ test('topic evidence stays staged until approval and publishes only staff-safe f
  let db=(await (await page.request.get('/api/data')).json()).tables;expect(db.Discrepancies.filter((r:any)=>r.intake_id===staged.id)).toHaveLength(0);
  await page.reload();await page.locator('aside').getByRole('button',{name:'Buyer submissions',exact:true}).click();
  const intake=page.locator('.intake-card').filter({hasText:'fixture_buyer'});await intake.locator('summary').first().click();await expect(intake).toContainText('PRIVATE buyer evidence');
- await intake.getByRole('button',{name:'Approve and create staff report',exact:true}).click();
+ await intake.getByRole('button',{name:'Checked · add to buyer notes',exact:true}).click();
  await expect(intake).toHaveCount(0);
- const row=page.locator('tbody tr').filter({hasText:'fixture_buyer'});await expect(row).toContainText('Not imported');await expect(row).toContainText('Staff reviewed');
- await row.getByText('Publish to tracker',{exact:true}).click();await row.getByLabel('Public report label',{exact:true}).fill('Missing fixture badge');await row.getByRole('combobox',{name:'Public status',exact:true}).selectOption('Under review');await row.getByLabel('Buyer-safe handling note',{exact:true}).fill('Checking with supplier');await row.getByRole('button',{name:'Publish label',exact:true}).click();
+ const row=page.locator('.care-buyer-card').filter({hasText:'fixture_buyer'});await expect(row).toContainText('Not imported');await expect(row).toContainText('Checked · in buyer notes');
+ await row.getByText('Publish to tracker',{exact:true}).click();await row.getByLabel('Public report label',{exact:true}).fill('Missing fixture badge');await row.getByRole('combobox',{name:'Public status',exact:true}).selectOption('Will be finding');await row.getByLabel('Buyer-safe handling note',{exact:true}).fill('Checking with supplier');await row.getByRole('button',{name:'Publish label',exact:true}).click();
  await expect(row).toContainText('Published');
  db=(await (await page.request.get('/api/data')).json()).tables;const report=db.Discrepancies.find((r:any)=>r.intake_id===staged.id);expect(report.tracker_title).toBe('Missing fixture badge');expect(report.description).toBe(body.description);expect(report.original_evidence.message_ids).toEqual([3,4]);
  await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);

@@ -52,6 +52,8 @@ def validate_selection(db,entry,selections,report_ids,unitemized):
         raise ValueError('Select each report or order only once')
     for key in report_ids:
         report=get(db,'Discrepancies',key)
+        if report.get('next_mmu_choice')=='no' or report.get('search_status')=='cannot_find':
+            raise ValueError('This report is not ready for MMU packing: check the finding result and buyer attendance first')
         from .buyer_workflows import report_hold
         if report_hold(db,report):
             raise ValueError('This report has an open refund or mail-order follow-up. Resolve that follow-up before MMU packing.')

@@ -759,7 +759,7 @@ def unlink(key: str, auth=Depends(admin)):
 
 @app.get('/api/media/{key}/url')
 def image_url(key: str, auth=Depends(admin)):
-    row = get(repo.snapshot(), 'Images', key)
+    row = repo.read(lambda db:dict(get(db,'Images',key)))
     if demo and row.get('demo_url'):
         return {'url': row['demo_url']}
     cloud_setup()
@@ -800,6 +800,13 @@ def update_tracker_visibility(kind: Literal['missing', 'follow-up'], key: str, b
 
 class TrackerPhotoCopy(Strict):
     image_id: str|None = None
+
+
+@app.get('/api/tracker/{kind}/{key}/original-photo')
+def tracker_original_photo(kind:Literal['missing','follow-up'],key:str,auth=Depends(admin)):
+    from .tracker_photos import original_photo
+    data,mime=original_photo(repo,kind,key)
+    return Response(content=data,media_type=mime,headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
 
 @app.post('/api/tracker/{kind}/{key}/copy-photo')
@@ -844,7 +851,14 @@ def stage_intake(body:IntakeStage,auth=Depends(admin)):
 @app.post('/api/tracker/intake/{key}/approve')
 def approve_intake(key:str,body:IntakeApprove,auth=Depends(admin)):
     from .report_intake import approve_record
-    return repo.mutate(lambda db:approve_record(db,key,body.revision,body.username,body.buyer_id))
+    def operation(db):
+        result=approve_record(db,key,body.revision,body.username,body.buyer_id)
+        report=next((r for r in db['Discrepancies'] if r['id']==result.get('report_id')),None)
+        if report and not report.get('checked_for_buyer'):
+            from .report_handling import handle_report
+            handle_report(db,report['id'],report['revision'],{'checked_for_buyer':True})
+        return result
+    return repo.mutate(operation)
 
 
 def run_tracker_sync(operation):

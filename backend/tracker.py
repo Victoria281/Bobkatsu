@@ -23,7 +23,7 @@ PROTECTION = 'Bobkatsu managed buyer tracker export'
 EXPORT_LOCK = Lock()
 COLUMN_WIDTHS = (150, 120, 280, 215, 110, 260, 300, 260)
 HEADER = ['Telegram username', 'Report type', 'Report', 'Status', 'Reported on', 'Submission ID', 'Handling note', 'Photo URL']
-PUBLIC_STATUSES = ('Reported', 'Under review', 'Under follow-up', 'Prioritized for next MMU', 'Packed for MMU', 'Resolved', 'Refund pending', 'Refunded', 'Closed')
+PUBLIC_STATUSES = ('Reported', 'Under review', 'Under follow-up', 'Will be finding', 'Cannot find', 'Prioritized for next MMU', 'Packed for MMU', 'Resolved', 'Refund pending', 'Refunded', 'Closed')
 
 
 def color(red, green, blue):
@@ -108,6 +108,7 @@ def tracker_entries(db):
             status = STATUS.get(record.get('status'), 'Reported')
             if kind == 'missing' and record.get('status') == 'open':
                 status = 'Prioritized for next MMU' if record.get('priority') == 'urgent' else 'Under follow-up'
+                if record.get('search_status'):status='Cannot find' if record['search_status']=='cannot_find' else 'Will be finding'
             if kind=='follow-up' and record.get('kind')=='refund':
                 status={'pending':'Refund pending','in_progress':'Refund pending','completed':'Refunded','cancelled':'Closed'}.get(record.get('status'),status)
             entries.append({'username': name, 'type': 'Missing item' if kind == 'missing' else 'Follow-up',
@@ -160,7 +161,7 @@ def sync_export(repo, spreadsheet_id, *, service_factory=None):
     service, email = tracker_service(repo, spreadsheet_id, service_factory)
     with EXPORT_LOCK:
         def projection(current):
-            fields={'id','username','dismissed','buyer_id','tracker_title','status','kind','priority','reported_at','created_on','created_at','tracker_status','tracker_handling_note','tracker_include_photo','tracker_photo_copy_url','tracker_photo_exported_url','job_type','report_id','submission_id'}
+            fields={'id','username','dismissed','buyer_id','tracker_title','status','kind','priority','search_status','reported_at','created_on','created_at','tracker_status','tracker_handling_note','tracker_include_photo','tracker_photo_copy_url','tracker_photo_exported_url','job_type','report_id','submission_id'}
             return {table:[{key:value for key,value in row.items() if key in fields} for row in current[table]
                            if table!='Import_Logs' or row.get('job_type')=='buyer_tracker_submission']
                     for table in ('Buyers','Discrepancies','Buyer_Followups','Import_Logs')}

@@ -47,6 +47,11 @@ class ReportEdit(Body):
 
 class Revision(Body):
     revision:int
+class ReportHandling(Revision):
+    checked_for_buyer:bool|None=None
+    search_status:Literal['finding','cannot_find']|None=None
+    find_next_mmu:bool|None=None
+    next_mmu_choice:Literal['unknown','yes','no']|None=None
 class ReplacementHandover(Body):
     report_id:str
     quantity:int=Field(gt=0)
@@ -57,6 +62,11 @@ class Handover(Revision):
 
 def create_router(repo,admin):
     router=APIRouter(prefix='/api',dependencies=[Depends(admin)])
+
+    @router.post('/missing-reports/{key}/handling')
+    def handling(key:str,body:ReportHandling):
+        from .report_handling import handle_report
+        return repo.mutate(lambda db:handle_report(db,key,body.revision,body.model_dump(exclude={'revision'},exclude_none=True)))
 
     @router.post('/mmu/entries/{key}/sent')
     def sent(key:str,body:Revision):
