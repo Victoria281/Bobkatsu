@@ -49,7 +49,7 @@ class Revision(Body):
     revision:int
 class ReportHandling(Revision):
     checked_for_buyer:bool|None=None
-    search_status:Literal['finding','cannot_find']|None=None
+    search_status:Literal['finding','cannot_find','found']|None=None
     find_next_mmu:bool|None=None
     next_mmu_choice:Literal['unknown','yes','no']|None=None
 class ReplacementHandover(Body):

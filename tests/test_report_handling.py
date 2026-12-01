@@ -31,3 +31,17 @@ def test_stale_handling_revision_does_not_overwrite_a_newer_decision():
     old=report['revision'];handle_report(db,report['id'],old,{'search_status':'cannot_find'})
     with pytest.raises(ValueError,match='changed'):handle_report(db,report['id'],old,{'search_status':'finding'})
     assert report['search_status']=='cannot_find'
+
+def test_found_updates_checked_notes_and_published_status_without_handover():
+    import copy
+    from backend.tracker import tracker_entries
+    db=seed();items=copy.deepcopy(db['Items'])
+    report=add(db,'Discrepancies',buyer_id='101',status='open',description='Blue photocard',missing_quantity=1,
+        tracker_title='Blue photocard',tracker_status='Will be finding')
+    handle_report(db,report['id'],report['revision'],{'checked_for_buyer':True})
+    handle_report(db,report['id'],report['revision'],{'search_status':'found'})
+    assert 'Found.' in get(db,'Buyers','101')['notes']
+    assert report['status']=='open' and not report.get('packed_at')
+    assert report['tracker_status']=='Found'
+    assert next(r for r in tracker_entries(db) if r['title']=='Blue photocard')['status']=='Found'
+    assert db['Items']==items

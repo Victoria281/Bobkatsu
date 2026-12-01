@@ -1,7 +1,7 @@
 import React,{useState} from 'react';
 import {api,Row} from './model';
 
-const statuses=['Will be finding','Cannot find','Under follow-up','Prioritized for next MMU','Packed for MMU','Resolved','Refund pending','Refunded','Closed'];
+const statuses=['Will be finding','Found','Cannot find','Under follow-up','Prioritized for next MMU','Packed for MMU','Resolved','Refund pending','Refunded','Closed'];
 export function TrackerPublish({row,kind,onChanged}:{row:Row;kind:'missing'|'follow-up';onChanged:()=>Promise<void>}){
  const [title,setTitle]=useState(row.tracker_title||''),[status,setStatus]=useState(row.tracker_status||''),[note,setNote]=useState(row.tracker_handling_note||''),[photo,setPhoto]=useState(!!row.tracker_include_photo),[busy,setBusy]=useState(false),[error,setError]=useState('');
  async function work(fn:()=>Promise<any>){setBusy(true);setError('');try{await fn();await onChanged()}catch(e){setError((e as Error).message)}finally{setBusy(false)}}

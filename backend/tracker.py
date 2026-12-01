@@ -23,7 +23,7 @@ PROTECTION = 'Bobkatsu managed buyer tracker export'
 EXPORT_LOCK = Lock()
 COLUMN_WIDTHS = (150, 120, 280, 215, 110, 260, 300, 260)
 HEADER = ['Telegram username', 'Report type', 'Report', 'Status', 'Reported on', 'Submission ID', 'Handling note', 'Photo URL']
-PUBLIC_STATUSES = ('Reported', 'Under review', 'Under follow-up', 'Will be finding', 'Cannot find', 'Prioritized for next MMU', 'Packed for MMU', 'Resolved', 'Refund pending', 'Refunded', 'Closed')
+PUBLIC_STATUSES = ('Reported', 'Under review', 'Under follow-up', 'Will be finding', 'Cannot find', 'Found', 'Prioritized for next MMU', 'Packed for MMU', 'Resolved', 'Refund pending', 'Refunded', 'Closed')
 
 
 def color(red, green, blue):
@@ -108,7 +108,7 @@ def tracker_entries(db):
             status = STATUS.get(record.get('status'), 'Reported')
             if kind == 'missing' and record.get('status') == 'open':
                 status = 'Prioritized for next MMU' if record.get('priority') == 'urgent' else 'Under follow-up'
-                if record.get('search_status'):status='Cannot find' if record['search_status']=='cannot_find' else 'Will be finding'
+                if record.get('search_status'):status={'cannot_find':'Cannot find','found':'Found'}.get(record['search_status'],'Will be finding')
             if kind=='follow-up' and record.get('kind')=='refund':
                 status={'pending':'Refund pending','in_progress':'Refund pending','completed':'Refunded','cancelled':'Closed'}.get(record.get('status'),status)
             entries.append({'username': name, 'type': 'Missing item' if kind == 'missing' else 'Follow-up',

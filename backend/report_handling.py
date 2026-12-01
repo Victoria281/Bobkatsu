@@ -7,11 +7,14 @@ def handle_report(db,key,revision,changes):
     buyer=get(db,'Buyers',row['buyer_id'])
     before={field:row.get(field) for field in changes}
     row.update(changes,revision=row['revision']+1,updated_at=now(),handled_by='admin')
+    labels={'finding':'Will be finding','cannot_find':'Cannot find','found':'Found'}
+    if changes.get('search_status') and row.get('tracker_title'):
+        row['tracker_status']=labels[changes['search_status']]
     if changes.get('checked_for_buyer'):
         row.update(checked_at=now(),checked_by='admin')
         row.setdefault('search_status','finding')
     if row.get('checked_for_buyer'):
-        action='Cannot find' if row.get('search_status')=='cannot_find' else 'Will be finding'
+        action=labels.get(row.get('search_status'),'Will be finding')
         title=row.get('submitted_report_name') or row.get('reference') or 'Missing item'
         note=f"Missing item · {title}\n{row.get('description','')}\n{action}."
         if row.get('find_next_mmu'):

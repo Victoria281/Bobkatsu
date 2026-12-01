@@ -1,0 +1,22 @@
+import {test,expect} from '@playwright/test';
+test('found and not-found summaries survive collapse and inline entries stay with the buyer',async({page})=>{
+ await page.goto('/');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
+ const session=await (await page.request.get('/api/auth/session')).json(),headers={'X-CSRF-Token':session.csrf};
+ const first=await (await page.request.post('/api/missing-inbox',{headers,data:{buyer_id:'105',username:'mellowmika',description:'Collapse fixture photocard',quantity:1}})).json();
+ await page.request.post('/api/missing-inbox',{headers,data:{buyer_id:'105',username:'mellowmika',description:'Collapse fixture keychain',quantity:1}});
+ await page.request.patch('/api/tracker/missing/'+first.report.id,{headers,data:{title:'Fixture photocard',status:'Will be finding'}});
+ await page.reload();await page.locator('aside').getByRole('button',{name:'Follow up',exact:true}).click();
+ let buyer=page.locator('.care-buyer-card[data-buyer-id="105"]');
+ const card=buyer.locator('article').filter({hasText:'Collapse fixture photocard'});
+ await card.getByRole('checkbox',{name:'Checked · add to buyer notes',exact:true}).check();await expect(card.getByRole('status')).toContainText('Saved');
+ await card.getByRole('button',{name:'Found',exact:true}).click();await expect(card.getByRole('status')).toContainText('Saved');
+ const keychain=buyer.locator('article').filter({hasText:'Collapse fixture keychain'});await keychain.getByRole('button',{name:'Cannot find',exact:true}).click();await expect(keychain.getByRole('status')).toContainText('Saved');
+ const toggle=buyer.getByRole('button',{name:'Toggle missing items for @mellowmika',exact:true});await toggle.click();await expect(toggle).toHaveAttribute('aria-expanded','false');
+ await expect(buyer.locator('.care-collapsed-summary')).toContainText('1 Collapse fixture photocard found');await expect(buyer.locator('.care-collapsed-summary')).toContainText('1 Collapse fixture keychain not found');
+ await expect(card).toBeHidden();await page.reload();await page.locator('aside').getByRole('button',{name:'Follow up',exact:true}).click();
+ buyer=page.locator('.care-buyer-card[data-buyer-id="105"]');await expect(buyer.getByRole('button',{name:'Toggle missing items for @mellowmika',exact:true})).toHaveAttribute('aria-expanded','false');
+ await buyer.getByRole('button',{name:'Add missing item',exact:true}).click();await expect(buyer.getByRole('heading',{name:'Report for @mellowmika',exact:true})).toBeVisible();
+ await buyer.getByLabel('Description',{exact:true}).fill('bnest keychain');await buyer.getByRole('button',{name:'Add missing report',exact:true}).click();await expect(buyer.locator('.care-inline-add')).toHaveCount(0);await expect(buyer).toContainText('bnest keychain');
+ const data=(await (await page.request.get('/api/data')).json()).tables;const report=data.Discrepancies.find((r:any)=>r.id===first.report.id);expect(report.search_status).toBe('found');expect(report.tracker_status).toBe('Found');expect(report.status).toBe('open');
+ await buyer.getByRole('button',{name:'Toggle missing items for @mellowmika',exact:true}).click();await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:'data/care-found-collapsed-mobile.png',fullPage:true});
+});
