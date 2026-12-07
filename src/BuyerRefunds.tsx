@@ -14,8 +14,8 @@ const errorText=(error:unknown)=>error instanceof Error?error.message:String(err
 const newDraft=(lines:Line[]=[]):Draft=>({request_id:crypto.randomUUID(),lines});
 const emptyFields:Fields={name:'',hashtag:'',quantity:'1',notes:'',reason:'cannot_find',cost:{amount:'',currency:'SGD',rate:null},workflow:'none',urgent:false,item_id:null};
 
-export function BuyerRefunds({buyerId,orders,addOnOpen}:{
- buyerId:string;orders:Order[];addOnOpen:number;
+export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
+ buyerId:string;orders:Order[];addOnOpen:number;refresh:number;
 }){
  const endpoint='/packing-workspace/buyers/'+encodeURIComponent(buyerId);
  const [rows,setRows]=useState<RefundRow[]|null>(null),[storageKey,setStorageKey]=useState('');
@@ -40,6 +40,14 @@ export function BuyerRefunds({buyerId,orders,addOnOpen}:{
   }).catch(reason=>{if(active)setError(errorText(reason))});
   return()=>{active=false};
  },[buyerId,endpoint,reload]);
+
+ useEffect(()=>{
+  if(!refresh||!storageKey)return;
+  let active=true;
+  api(endpoint+'/refunds').then(result=>{if(active)setRows(result.refunds)})
+   .catch(reason=>{if(active)setError(errorText(reason))});
+  return()=>{active=false};
+ },[endpoint,refresh,storageKey]);
 
  const addLine=()=>{
   setStatus('');setError('');

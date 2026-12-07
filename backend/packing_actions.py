@@ -75,6 +75,33 @@ class RefundEdits(Body):
     lines: list[RefundLine] = Field(min_length=1, max_length=500)
 
 
+class PackingRefund(Body):
+    quantity: int = Field(ge=1, le=1_000_000)
+
+
+def queue_packing_refund(db, buyer_id, item_id, body):
+    from .buyer_workflows import save_followup
+
+    buyer = get(db, 'Buyers', buyer_id)
+    item = get(db, 'Items', item_id)
+    if (buyer.get('dismissed') or buyer.get('ignored') or item.get('buyer_id') != buyer_id
+            or item.get('dismissed') or item.get('ignored')):
+        raise ValueError('Choose an item for this buyer.')
+    for row in db['Buyer_Followups']:
+        if (row.get('packing_refund_item') == item_id and row.get('buyer_id') == buyer_id
+                and row.get('status') in ('pending', 'in_progress', 'open')
+                and not row.get('dismissed') and not row.get('ignored')):
+            return {'created': False}
+    order = get(db, 'Master_Bills', item['master_bill_id'])
+    row = save_followup(db, buyer, {
+        'description': item['item_name'], 'kind': 'refund', 'item_ids': [item_id],
+        'reference': (order.get('hashtags') or [''])[0], 'whole_order': False, 'amount': None, 'notes': '',
+        'item_quantities': [{'item_id': item_id, 'quantity': body.quantity}],
+    })
+    row.update(packing_refund_item=item_id, refund_quantity=body.quantity)
+    return {'created': True}
+
+
 class RefundState(Body):
     status: Literal['rejected', 'settled', 'missing_item']
 
@@ -344,6 +371,8 @@ def transition_refund(db, buyer_id, key, state):
         if row.get('packing_refund_outcome') == state:
             return row
         raise ValueError('This refund has already been closed.')
+    if state == 'settled' and row.get('packing_refund_item') and row.get('amount') is None:
+        raise ValueError('Enter the total refund cost in the buyer’s Refunds tab before settling.')
     if state == 'missing_item':
         item_ids = [row['item_id']] if legacy and row.get('item_id') else row.get('item_ids', [])
         item_id = item_ids[0] if len(item_ids) == 1 else None
@@ -404,6 +433,10 @@ def register_actions(router, repo):
     @router.post('/buyers/{key}/refunds')
     def add_refund(key: str, body: RefundDraft):
         return repo.mutate(lambda db: make_refund(db, key, body))
+
+    @router.post('/buyers/{key}/items/{item}/refund')
+    def queue_refund(key: str, item: str, body: PackingRefund):
+        return repo.mutate(lambda db: queue_packing_refund(db, key, item, body))
 
     @router.patch('/buyers/{key}/refunds/{refund}')
     def update_refund(key: str, refund: str, body: RefundState):

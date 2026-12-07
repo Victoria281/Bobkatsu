@@ -11,10 +11,11 @@ export const refundReasons={cannot_find:'Cannot find',unsecured:'Unsecured',othe
 export type RefundReason=keyof typeof refundReasons;
 export const refundWorkflow={none:'None',vinny_to_check:'Vinny to check',done:'Done'};
 export type RefundWorkflow=keyof typeof refundWorkflow;
+export type RefundGroup='urgent'|'vinny_to_check'|'other';
 export type RefundRow={
  id:string;revision:number;description:string;reference:string;status:string;quantity:number;currency:string;
  amount?:number;reason?:string;notes?:string;original_amount?:string;original_currency?:string;rate?:string;
- editable?:boolean;legacy:boolean;confirmed_amount?:number;workflow:RefundWorkflow;urgent:boolean;item_ids:string[];buyer_bill_id?:string;
+ editable?:boolean;legacy:boolean;confirmed_amount?:number;workflow:RefundWorkflow;urgent:boolean;group:RefundGroup;item_ids:string[];buyer_bill_id?:string;
 };
 const sgd=(amount:number)=>new Intl.NumberFormat('en-SG',{style:'currency',currency:'SGD'}).format(amount);
 const errors=(error:unknown)=>error instanceof Error?error.message:String(error);
@@ -95,7 +96,7 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
  </div>;
 }
 
-export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:{id:string;display_name:string;username:string;count?:number;refund_total?:number};onOpen:()=>void;onChanged:()=>void}){
+export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:{id:string;display_name:string;username:string;count?:number;refund_total?:number;refund_group?:RefundGroup};onOpen:()=>void;onChanged:()=>void}){
  const [rows,setRows]=useState<RefundRow[]|null>(null),[error,setError]=useState('');
  const refresh=async()=>{
   try{setRows((await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+'/refunds')).refunds)}
@@ -103,7 +104,7 @@ export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:{id:string;displa
  };
  return <details className="pw-refund-row" onToggle={event=>{if(event.currentTarget.open&&!rows)void refresh()}}>
   <summary><strong>{buyer.display_name||buyer.username}</strong><span>{buyer.count||0} items · {sgd(buyer.refund_total||0)}</span></summary>
-  {rows?<Refunds buyerId={buyer.id} rows={rows} onChanged={async()=>{await refresh();onChanged()}}/>:
+  {rows?<Refunds buyerId={buyer.id} rows={rows.filter(row=>row.group===buyer.refund_group)} onChanged={async()=>{await refresh();onChanged()}}/>:
    <p className={error?'pw-error':'pw-state'} role={error?'alert':'status'}>{error||'Loading refunds…'}</p>}
   <button className="pw-back pw-refund-link" onClick={onOpen}>Open buyer</button>
  </details>;

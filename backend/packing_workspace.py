@@ -177,6 +177,15 @@ def apply_save(db, buyer_id, body):
     return {'saved': len(body.changes) + len(body.additions)}
 
 
+REFUND_GROUPS = ('urgent', 'vinny_to_check', 'other')
+
+
+def refund_group(row):
+    if row.get('refund_urgent'):
+        return 'urgent'
+    return 'vinny_to_check' if row.get('refund_workflow') == 'vinny_to_check' else 'other'
+
+
 def refund_rows(db, key):
     legacy = visible(db.get('Refunds', []))
     followups = [row for row in visible(db.get('Buyer_Followups', [])) if row.get('kind') == 'refund']
@@ -205,7 +214,7 @@ def refund_rows(db, key):
             'rate': row.get('sgd_rate'), 'reason': row.get('refund_reason') or row.get('reason'),
             'confirmed_amount': row.get('confirmed_amount'), 'legacy': is_legacy,
             'workflow': row.get('refund_workflow', 'done' if status in ('refunded', 'completed') else 'none'),
-            'urgent': bool(row.get('refund_urgent')),
+            'urgent': bool(row.get('refund_urgent')), 'group': refund_group(row),
         })
     return rows
 
@@ -325,7 +334,8 @@ def create_router(repo, admin):
 
     @router.get('/buyers')
     def buyers(search: str = Query('', max_length=100), offset: int = Query(0, ge=0),
-               view: Literal['buyers', 'missing', 'refunds'] = 'buyers', hashtag: str = Query('', max_length=100)):
+               view: Literal['buyers', 'missing', 'refunds'] = 'buyers', hashtag: str = Query('', max_length=100),
+               group_refunds: bool = False):
         query = search.strip().casefold().lstrip('@')
         tables = ['Buyers']
         if hashtag:
@@ -337,20 +347,24 @@ def create_router(repo, admin):
         db = repo.read_tables(*tables)
         counts = defaultdict(int)
         totals = defaultdict(float)
+        grouped_counts = defaultdict(int)
+        grouped_totals = defaultdict(float)
         if view == 'missing':
             for report in visible(db['Discrepancies']):
                 if report.get('status') == 'open':
                     counts[report.get('buyer_id')] += 1
         elif view == 'refunds':
-            for refund in visible(db['Refunds']):
-                if refund.get('refund_status') not in ('refunded', 'cancelled'):
-                    counts[refund.get('buyer_id')] += 1
-                    if (refund.get('currency') or 'SGD') == 'SGD':
-                        totals[refund.get('buyer_id')] += refund.get('proposed_amount') or 0
-            for report in visible(db['Buyer_Followups']):
-                if report.get('kind') == 'refund' and report.get('status') in ('pending', 'in_progress', 'open'):
-                    counts[report.get('buyer_id')] += 1
-                    totals[report.get('buyer_id')] += report.get('amount') or 0
+            legacy = [(row, row.get('proposed_amount') if (row.get('currency') or 'SGD') == 'SGD' else None)
+                      for row in visible(db['Refunds']) if row.get('refund_status') not in ('refunded', 'cancelled')]
+            followups = [(row, row.get('amount')) for row in visible(db['Buyer_Followups'])
+                         if row.get('kind') == 'refund' and row.get('status') in ('pending', 'in_progress', 'open')]
+            for row, amount in legacy + followups:
+                buyer_id = row.get('buyer_id')
+                counts[buyer_id] += 1
+                totals[buyer_id] += amount or 0
+                group_key = (refund_group(row), buyer_id)
+                grouped_counts[group_key] += 1
+                grouped_totals[group_key] += amount or 0
         hashtag_buyers = None
         if hashtag:
             target = hashtag.strip().casefold().lstrip('#')
@@ -366,8 +380,14 @@ def create_router(repo, admin):
                    and (not query or any(query in str(v or '').casefold()
                    for v in [row.get('display_name'), row.get('username'), *(row.get('aliases') or [])]))]
         matches.sort(key=lambda row: (str(row.get('display_name') or row.get('username') or '').casefold(), row['id']))
-        return {'buyers': [{**buyer_info(row), 'count': counts[row['id']], 'refund_total': round(totals[row['id']], 2)} for row in matches[offset:offset+60]],
-                'total': len(matches), 'workspace_key': workspace_key(repo)}
+        if view == 'refunds' and group_refunds:
+            entries = [{**buyer_info(row), 'refund_group': group, 'count': grouped_counts[group, row['id']],
+                        'refund_total': round(grouped_totals[group, row['id']], 2)}
+                       for group in REFUND_GROUPS for row in matches if grouped_counts[group, row['id']]]
+        else:
+            entries = [{**buyer_info(row), 'count': counts[row['id']], 'refund_total': round(totals[row['id']], 2)}
+                       for row in matches]
+        return {'buyers': entries[offset:offset+60], 'total': len(entries), 'workspace_key': workspace_key(repo)}
 
     @router.get('/buyers/{key}')
     def summaries(key: str, refunds: bool = False):

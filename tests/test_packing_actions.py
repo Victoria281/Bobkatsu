@@ -160,3 +160,29 @@ def test_refund_lines_retry_failed_google_batch(tmp_path):
     assert len(rows) == 2  # Header and one item.
     data = json.loads(rows[1]['values'][2]['userEnteredValue']['stringValue'])
     assert (data['id'], data['refund_quantity'], data['amount']) == (line_id, 2, 12.50)
+
+
+def test_packing_refund_is_linked_retryable_and_has_no_unverified_cost():
+    import copy
+    import pytest
+
+    from backend.fixtures import seed
+    from backend.packing_actions import PackingRefund, queue_packing_refund, transition_refund
+
+    db = seed()
+    item = db['Items'][0]
+    buyer_id = item['buyer_id']
+    before = copy.deepcopy(item)
+    request = PackingRefund(quantity=2)
+    assert queue_packing_refund(db, buyer_id, item['id'], request) == {'created': True}
+    assert queue_packing_refund(db, buyer_id, item['id'], request) == {'created': False}
+    line, = db['Buyer_Followups']
+    assert line['item_ids'] == [item['id']]
+    assert line['reference'] == '#thaibookfair'
+    assert line['refund_quantity'] == 2
+    assert line['amount'] is None
+    assert item == before
+    with pytest.raises(ValueError, match='total refund cost'):
+        transition_refund(db, buyer_id, line['id'], 'settled')
+    with pytest.raises(ValueError, match='Choose an item'):
+        queue_packing_refund(db, '102', item['id'], request)
