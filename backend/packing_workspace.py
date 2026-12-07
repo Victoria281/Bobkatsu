@@ -7,11 +7,11 @@ import requests
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from .domain import add, get, now, stable
+from .domain import add, get, now, stable, transition
 from .importer import import_item
-from .packing_actions import active_rows, register_actions, saturday
+from .packing_actions import active_rows, register_actions, saturday, set_stage
 
-PackingStatus = Literal['packed', 'unable_to_find', 'pending', 'not_secured']
+PackingStatus = Literal['packed', 'unable_to_find', 'pending', 'not_secured', 'find_vinny']
 SUMMARY_TABLES = ('Buyers', 'Buyer_Bills', 'Master_Bills', 'Items', 'Discrepancies')
 
 
@@ -23,10 +23,18 @@ class OrderSelection(Strict):
     order_ids: list[str] = Field(min_length=1, max_length=100)
 
 
+class Quantities(Strict):
+    packed: int = Field(default=0, ge=0)
+    unable_to_find: int = Field(default=0, ge=0)
+    find_vinny: int = Field(default=0, ge=0)
+    not_secured: int = Field(default=0, ge=0)
+
+
 class ItemChange(Strict):
     id: str
     revision: int
     status: PackingStatus
+    quantities: Quantities | None = None
 
 
 class ItemAddition(Strict):
@@ -90,7 +98,7 @@ def order_summary(db, buyer_id):
         has_report = key in reported_orders or bool(references.intersection(
             str(ref).strip().casefold().lstrip('#') for ref in [order.get('bill_name', ''), *tags, *(order.get('aliases') or [])]))
         items = by_order[key]
-        done = all(item_status(item) == 'packed' for item in items) if items else any(
+        done = all(not available(item) and not (item.get('allocations') or {}).get('missing') for item in items) if items else any(
             bill.get('master_bill_id') == key and bill.get('collection_status') == 'collected' for bill in own_bills)
         result.append({'id': key, 'name': order['bill_name'], 'hashtags': tags, 'done': done and not has_report,
                        'spreadsheet_url': order.get('spreadsheet_url') or ''})
@@ -103,13 +111,25 @@ def safe_drive_link(value):
     return value if url.scheme == 'https' and url.netloc.lower() in ('drive.google.com', 'docs.google.com') else ''
 
 
+def available(item):
+    return sum((item.get('allocations') or {}).get(state, 0)
+               for state in ('pending', 'packing_announced', 'packed', 'assumed_received'))
+
+
+def work_quantities(item):
+    saved = item.get('packing_work_quantities')
+    if saved is not None:
+        return saved
+    state = item_status(item)
+    return {state: available(item)} if state != 'pending' else {}
+
+
 def selected_items(db, buyer_id, order_ids):
     return [{
         'id': item['id'], 'order_id': item['master_bill_id'], 'revision': item['revision'],
         'name': item['item_name'], 'variation': item.get('variation') or '',
         'quantity': item['ordered_quantity'], 'status': item_status(item),
-        'pack_quantity': max(0, item['ordered_quantity'] - sum((item.get('allocations') or {}).get(status, 0)
-                             for status in ('received', 'collected', 'refunded', 'cancelled', 'mailed', 'waiting_for_mailing', 'pending_refund'))),
+        'pack_quantity': available(item), 'quantities': work_quantities(item),
         'drive_url': (f"https://drive.google.com/open?id={item['tracker_drive_photo_id']}"
                       if item.get('tracker_drive_photo_id') and item['tracker_drive_photo_id'].replace('-', '').replace('_', '').isalnum()
                       else safe_drive_link(item.get('drive_url') or item.get('google_drive_url'))),
@@ -124,12 +144,15 @@ def apply_save(db, buyer_id, body):
         item = get(db, 'Items', change.id)
         if item.get('buyer_id') != buyer_id or item.get('dismissed'):
             raise ValueError('Item does not belong to this buyer.')
+        quantities = change.quantities.model_dump() if change.quantities is not None else None
+        if quantities is not None and sum(quantities.values()) > available(item):
+            raise ValueError('Packing quantities exceed the remaining item quantity.')
         if item['revision'] != change.revision:
-            if item.get('packing_work_status') == change.status:
+            if item.get('packing_work_status') == change.status and item.get('packing_work_quantities') == quantities:
                 continue
             raise ValueError('An item changed in Google Sheets. Reload its order before saving.')
-        if item.get('packing_work_status') != change.status:
-            item.update(packing_work_status=change.status, packing_work_updated_at=now(), revision=item['revision']+1)
+        if item.get('packing_work_status') != change.status or item.get('packing_work_quantities') != quantities:
+            item.update(packing_work_status=change.status, packing_work_quantities=quantities, packing_work_updated_at=now(), revision=item['revision']+1)
     for entry in body.additions:
         name = entry.name.strip()
         if not name:
@@ -162,6 +185,101 @@ def refund_rows(db, key):
                   'reason': row.get('refund_reason') or row.get('reason'), 'editable': True}
                  for row in visible(db.get('Refunds', []) + [row for row in db.get('Buyer_Followups', [])
                                     if row.get('kind') == 'refund']) if row.get('buyer_id') == key]
+
+
+class ReportLine(Strict):
+    id: str
+    name: str = Field(min_length=1, max_length=500)
+    quantity: int = Field(ge=1, le=10000)
+    status: Literal['pending', 'packed', 'passed'] = 'pending'
+
+
+class ReportEdit(Strict):
+    id: str
+    revision: int = 0
+    reference: str = Field(default='', max_length=200)
+    lines: list[ReportLine] = Field(min_length=1, max_length=100)
+
+
+class Finalize(Strict):
+    order_ids: list[str] = Field(max_length=100)
+    message_id: int
+    text: str = Field(min_length=1, max_length=4096)
+
+
+def report_lines(row):
+    return row.get('packing_lines') or [{
+        'id': row['id'], 'name': row.get('description') or row.get('investigation_notes') or 'Missing item',
+        'quantity': row.get('missing_quantity') or 1,
+        'status': 'passed' if row.get('status') == 'resolved' else 'pending',
+    }]
+
+
+def save_report(db, buyer_id, body):
+    get(db, 'Buyers', buyer_id)
+    row = next((entry for entry in db['Discrepancies'] if entry['id'] == body.id), None)
+    if row is None:
+        if body.revision:
+            raise ValueError('Missing report changed. Refresh before editing.')
+        row = add(db, 'Discrepancies', id=body.id, buyer_id=buyer_id)
+    elif row.get('buyer_id') != buyer_id or row['revision'] != body.revision:
+        raise ValueError('Missing report changed. Refresh before editing.')
+    lines = [line.model_dump() for line in body.lines]
+    if len({line['id'] for line in lines}) != len(lines) or any(not line['name'].strip() for line in lines):
+        raise ValueError('Enter a name for every distinct report item.')
+    if row.get('item_id'):
+        item = get(db, 'Items', row['item_id'])
+        previously_passed = sum(line['quantity'] for line in report_lines(row) if line['status'] == 'passed')
+        passed = sum(line['quantity'] for line in lines if line['status'] == 'passed')
+        if sum(line['quantity'] for line in lines) != row.get('missing_quantity', 1) or passed < previously_passed:
+            raise ValueError('Keep the original total quantity and previously passed quantities for linked reports.')
+        if passed > previously_passed:
+            transition(db, item, 'received', passed - previously_passed, from_status='missing', notes='Found and passed previously')
+    resolved = all(line['status'] == 'passed' for line in lines)
+    row.update(reference=body.reference, packing_lines=lines, status='resolved' if resolved else 'open',
+               resolved_at=now() if resolved else None, revision=row['revision'] + 1)
+    row.setdefault('description', ', '.join(line['name'] for line in lines))
+    return {'saved': True}
+
+
+def finalize_packing(db, buyer_id, body):
+    buyer = get(db, 'Buyers', buyer_id)
+    deliveries = buyer.setdefault('packing_finalized_messages', [])
+    if any(entry['message_id'] == body.message_id for entry in deliveries):
+        return {'saved': True}
+    orders = {row['id']: row for row in db['Master_Bills']}
+    for item in visible(db['Items']):
+        if item.get('buyer_id') != buyer_id or item.get('master_bill_id') not in body.order_ids:
+            continue
+        quantities = work_quantities(item)
+        if sum(quantities.values()) > available(item):
+            raise ValueError('An item quantity changed. Reload before finishing packing.')
+        order = orders[item['master_bill_id']]
+        reference = (order.get('hashtags') or [order['bill_name']])[0]
+        for work_status, target in (('packed', 'received'), ('unable_to_find', 'missing'), ('find_vinny', 'missing'), ('not_secured', 'missing')):
+            remaining = quantities.get(work_status, 0)
+            for source in ('packed', 'pending', 'packing_announced', 'assumed_received'):
+                quantity = min(remaining, item['allocations'].get(source, 0))
+                if not quantity:
+                    continue
+                transition(db, item, target, quantity, from_status=source,
+                           notes=f"{item['item_name']} · {work_status.replace('_', ' ')}")
+                if target == 'missing':
+                    db['Discrepancies'][-1].update(reference=reference, master_bill_id=order['id'])
+                remaining -= quantity
+        if any(quantities.values()):
+            item.update(packing_work_status='pending', packing_work_quantities={})
+    for row in visible(db['Discrepancies']):
+        if row.get('buyer_id') != buyer_id or row.get('status') != 'open' or not row.get('packing_lines'):
+            continue
+        lines = [dict(line, status='passed') if line['status'] == 'packed' else line for line in report_lines(row)]
+        if lines != row['packing_lines']:
+            save_report(db, buyer_id, ReportEdit(id=row['id'], revision=row['revision'],
+                        reference=row.get('reference') or '', lines=lines))
+    deliveries.append({'message_id': body.message_id, 'sent_text': body.text, 'finished_at': now()})
+    buyer['revision'] += 1
+    set_stage(db, buyer_id, 'not_packing', saturday())
+    return {'saved': True}
 
 
 def create_router(repo, admin):
@@ -233,7 +351,7 @@ def create_router(repo, admin):
         db = repo.read_tables(*SUMMARY_TABLES, 'MMU_Buyers', 'Buyer_Followups', *(('Refunds',) if refunds else ()))
         buyer = get({'Buyers': visible(db['Buyers'])}, 'Buyers', key)
         reports = [{'id': row['id'], 'description': row.get('description') or row.get('investigation_notes') or '',
-                    'reference': row.get('reference') or '', 'status': row.get('status') or '',
+                    'reference': row.get('reference') or '', 'revision': row['revision'], 'lines': report_lines(row), 'status': row.get('status') or '',
                     'drive_url': f"https://drive.google.com/open?id={row['tracker_drive_photo_id']}"
                     if row.get('tracker_drive_photo_id') and row['tracker_drive_photo_id'].replace('-', '').replace('_', '').isalnum() else ''}
                    for row in visible(db['Discrepancies']) if row.get('buyer_id') == key]
@@ -255,6 +373,19 @@ def create_router(repo, admin):
     def save(key: str, body: PackingSave):
         return repo.mutate(lambda db: apply_save(db, key, body))
 
+    @router.put('/buyers/{key}/missing-report')
+    def missing_report(key: str, body: ReportEdit):
+        return repo.mutate(lambda db: save_report(db, key, body))
+
+    @router.post('/buyers/{key}/check-finish')
+    def check_finish(key: str, body: Finalize):
+        from copy import deepcopy
+        return repo.read(lambda db: finalize_packing(deepcopy(db), key, body))
+
+    @router.post('/buyers/{key}/finish')
+    def finish(key: str, body: Finalize):
+        return repo.mutate(lambda db: finalize_packing(db, key, body))
+
     @router.get('/telegram')
     def telegram_status():
         return {'configured': bool(not repo.demo and os.getenv('PACKING_TELEGRAM_BOT_TOKEN') and
@@ -275,7 +406,16 @@ def create_router(repo, admin):
         except (requests.RequestException, ValueError):
             raise HTTPException(502, 'Telegram did not confirm delivery. Check your channel before retrying.') from None
         if not response.ok or not payload.get('ok'):
-            raise HTTPException(502, 'Telegram rejected the message. Check the bot’s channel permissions.')
-        return {'sent': True}
+            description = str(payload.get('description', '')).lower()
+            if 'chat not found' in description:
+                detail = 'Telegram could not find the channel. Check the -100 channel ID and make sure this bot is a channel admin.'
+            elif response.status_code == 401:
+                detail = 'Telegram rejected the bot token. Check PACKING_TELEGRAM_BOT_TOKEN in Render.'
+            elif response.status_code == 429:
+                detail = 'Telegram is rate limiting this bot. Wait before trying again.'
+            else:
+                detail = 'Telegram rejected the message. Check that the bot is a channel admin with Post Messages permission.'
+            raise HTTPException(502, detail)
+        return {'sent': True, 'message_id': payload['result']['message_id']}
 
     return router

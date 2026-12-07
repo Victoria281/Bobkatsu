@@ -5,18 +5,22 @@ import './packing-workspace.css';
 import {DrivePicture,MmuQueue,RefundBuyerRow,Refunds,WorkspaceModal,packingStages,type PackingStage,type RefundRow} from './PackingExtras';
 
 const statuses={
- packed:'Packed',unable_to_find:'Unable to find',pending:'Pending',not_secured:'Not secured',
+ packed:'Packed',unable_to_find:'Unable to find',pending:'Pending',not_secured:'Not secured',find_vinny:'Find Vinny',
 };
 type Status=keyof typeof statuses;
 type Buyer={id:string;display_name:string;username:string;count?:number;refund_total?:number;follow_up?:boolean};
 type Tab='buyers'|'hashtags'|'missing'|'refunds';
 const tabs:Record<Tab,string>={buyers:'Buyers',hashtags:'Hashtags',missing:'Missing items',refunds:'Refunds'};
 type Order={id:string;name:string;hashtags:string[];done:boolean;spreadsheet_url:string};
-type Item={id:string;name:string;order_id:string;quantity:number;variation:string;pack_quantity:number;revision:number;status:Status;drive_url:string};
+type Quantities=Partial<Record<Exclude<Status,"pending">,number>>;
+const quantityStatuses=["packed","unable_to_find","find_vinny","not_secured"] as const;
+type Item={id:string;name:string;order_id:string;quantity:number;variation:string;pack_quantity:number;quantities:Quantities;revision:number;status:Status;drive_url:string};
 type Addition={id:string;name:string;order_id:string;quantity:number;status:Status;drive_url?:string};
-type Change={id:string;revision:number;status:Status};
-type Draft={changes:Change[];additions:Addition[];message:string};
-type Report={id:string;reference:string;description:string;status:string;drive_url:string};
+type Change={id:string;revision:number;status:Status;quantities?:Quantities};
+type Draft={changes:Change[];additions:Addition[];message:string;receipt?:{message_id:number;order_ids:string[];text:string}};
+type ReportLine={id:string;name:string;quantity:number;status:'pending'|'packed'|'passed'};
+type ReportEdit={id:string;revision:number;reference:string;lines:ReportLine[]};
+type Report=ReportEdit&{reference:string;description:string;status:string;drive_url:string};
 const emptyDraft=():Draft=>({changes:[],additions:[],message:''});
 const matches=(value:string,query:string)=>value.toLowerCase().replace(/^#/,'').includes(query.trim().toLowerCase().replace(/^#/,''));
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
@@ -132,11 +136,28 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
  const done=filtered.filter(order=>order.done),ongoing=filtered.filter(order=>!order.done);
  const loadedOrders=orders.filter(order=>loaded.includes(order.id));
  const changes=useMemo(()=>new Map(draft.changes.map(change=>[change.id,change])),[draft.changes]);
- const status=(item:Item)=>changes.get(item.id)?.status||item.status;
- const updateStatus=(item:Item,value:Status)=>setDraft(previous=>({...previous,changes:[
-  ...previous.changes.filter(change=>change.id!==item.id),
-  ...(value===item.status?[]:[{id:item.id,revision:changes.get(item.id)?.revision??item.revision,status:value}]),
- ]}));
+ const [reportEdit,setReportEdit]=useState<ReportEdit|null>(null);
+ const [composedFrom,setComposedFrom]=useState('');
+ const quantities=(item:Item):Quantities=>{
+  const change=changes.get(item.id);
+  return change?.quantities??(change?(change.status==='pending'?{}:{[change.status]:item.pack_quantity}):item.quantities);
+ };
+ const packingSnapshot=JSON.stringify({
+  orders:loaded,
+  items:items.map(item=>[item.id,...quantityStatuses.map(state=>quantities(item)[state]||0)]),
+  additions:draft.additions,
+  reports:reports.flatMap(report=>report.lines.filter(line=>line.status==='packed').map(line=>[report.id,line.id,line.name,line.quantity])),
+ });
+ const updateQuantity=(item:Item,state:typeof quantityStatuses[number],value:number)=>{
+  if(!Number.isInteger(value)||value<0)return;
+  const next={...quantities(item),[state]:value};
+  if(Object.values(next).reduce((a,b)=>a+b,0)>item.pack_quantity){setError('The entered quantities exceed the remaining quantity.');return}
+  setError('');
+  setDraft(previous=>({...previous,changes:[
+   ...previous.changes.filter(change=>change.id!==item.id),
+   {id:item.id,revision:changes.get(item.id)?.revision??item.revision,status:'pending',quantities:next},
+  ]}));
+ };
  const run=async(label:string,action:()=>Promise<void>)=>{
   if(work.current)return;
   work.current=true;setBusy(label);setError('');setNotice('');
@@ -162,14 +183,23 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
   const lines=loadedOrders.flatMap(order=>{
    const base=items.filter(item=>item.order_id===order.id);
    const added=draft.additions.filter(item=>item.order_id===order.id);
-   const packed=[...base.filter(item=>status(item)==='packed'&&item.pack_quantity>0),...added.filter(item=>item.status==='packed')];
+   const packed=base.map(item=>({name:item.name+(item.variation?' ('+item.variation+')':''),quantity:quantities(item).packed||0}))
+    .concat(added.filter(item=>item.status==='packed')).filter(item=>item.quantity>0);
    if(!packed.length)return [];
    const title=order.hashtags[0]||order.name;
-   return packed.length===base.length+added.length&&base.every(item=>item.quantity===item.pack_quantity)?['- '+title]:['- '+title+' (partial)',...packed.map(item=>'  • '+item.name+('variation'in item&&item.variation?' ('+item.variation+')':'')+' × '+('pack_quantity'in item?item.pack_quantity:item.quantity))];
+   return ['- '+title,...packed.map(item=>'  • '+item.name+' × '+item.quantity)];
   });
-  if(!lines.length)throw new Error('Mark at least one loaded item packed before forming the message.');
+  const replacements=reports.flatMap(report=>report.lines.filter(line=>line.status==='packed')
+   .map(line=>'  • '+line.name+' × '+line.quantity+(report.reference?' ('+report.reference+')':'')));
+  if(replacements.length)lines.push('- Missing items found',...replacements);
+  if(!lines.length){
+   const hasIssues=items.some(item=>quantityStatuses.slice(1).some(state=>quantities(item)[state]))||
+    draft.additions.some(item=>item.status!=='pending');
+   if(!hasIssues)throw new Error('Enter packed quantities or packing issues before forming the message.');
+   lines.push('We don’t have any items ready for you in this packing round. We’ll follow up on the outstanding items.');
+  }
   const message=[buyer.username?'@'+buyer.username.replace(/^@/,''):'', 'Hello! This is a notification from Oshikatsu World. We’ve packed the following items for you:', '', ...lines].filter((line,index)=>line||index===2).join('\n');
-  setDraft(previous=>({...previous,message}));setSent(false);setComposerOpen(true);
+  setDraft(previous=>({...previous,message}));setComposedFrom(packingSnapshot);setSent(false);setComposerOpen(true);
  });
  const syncBilling=()=>run('Starting billing sync…',async()=>{
   const job=await api('/sync/buyers/'+encodeURIComponent(buyer.id),'POST');
@@ -267,7 +297,13 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
   </section>
   <details className="pw-card pw-reports" open={reports.some(report=>report.status==='open')}>
    <summary>Missing item reports <span>{reports.length}</span></summary>
-   {reports.length?reports.map(report=><article key={report.id}><strong>{report.reference||'Missing item'}</strong> <small>{report.status}</small><p>{report.description}</p>{report.drive_url&&<a className="pw-link" href={report.drive_url} target="_blank" rel="noreferrer">Open Drive photo <ExternalLink size={13}/></a>}</article>):<p className="pw-state">No missing item reports.</p>}
+   <button className="pw-button" disabled={!!busy} onClick={()=>setReportEdit({id:crypto.randomUUID(),revision:0,reference:'',lines:[{id:crypto.randomUUID(),name:'',quantity:1,status:'pending'}]})}>Add missing report</button>
+   {reports.length?reports.map(report=><article key={report.id}><strong>{report.reference||'Missing item'}</strong> <small>{report.status}</small>
+    <ul>{report.lines.map(line=><li key={line.id}>{line.name} × {line.quantity} · {line.status==='passed'?'Found and passed':line.status}</li>)}</ul>
+    {report.drive_url&&<a className="pw-link" href={report.drive_url} target="_blank" rel="noreferrer">Open Drive photo <ExternalLink size={13}/></a>}
+    <button className="pw-button" disabled={!!busy} onClick={()=>setReportEdit({id:report.id,revision:report.revision,reference:report.reference,lines:report.lines})}>Edit report items</button>
+   </article>):<p className="pw-state">No missing item reports.</p>}
+
   </details>
   {(showRefunds||refunds.length>0)&&<details className="pw-card pw-reports" open>
    <summary>Refund follow-up</summary><Refunds buyerId={buyer.id} rows={refunds} onChanged={loadRefunds}/>
@@ -278,9 +314,11 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
    {items.filter(item=>item.order_id===order.id).map(item=><div className="pw-item" key={item.id}>
     <div><strong>{item.name}</strong><small>{[item.variation,'× '+item.quantity].filter(Boolean).join(' · ')}</small>
      {item.drive_url&&<DrivePicture url={item.drive_url}/>}</div>
-    <select aria-label={'Packing status for '+item.name} value={status(item)} disabled={!!busy} onChange={event=>updateStatus(item,event.target.value as Status)}>
-     {Object.entries(statuses).map(([value,label])=><option key={value} value={value}>{label}</option>)}
-    </select>
+    {item.pack_quantity>0?<div className="pw-quantities">{quantityStatuses.map(value=><label key={value}>{statuses[value]}
+     <input type="number" min={0} max={item.pack_quantity} aria-label={statuses[value]+' quantity for '+item.name}
+      value={quantities(item)[value]||0} disabled={!!busy} onChange={event=>updateQuantity(item,value,Number(event.target.value))}/>
+    </label>)}<small>Pending: {item.pack_quantity-Object.values(quantities(item)).reduce((a,b)=>a+b,0)}</small></div>:<small>No quantity left to pack</small>}
+
    </div>)}
    {draft.additions.filter(item=>item.order_id===order.id).map(item=><div className="pw-item" key={item.id}>
     <div><strong>{item.name}</strong><small>× {item.quantity} · Draft item</small>{item.drive_url&&<DrivePicture url={item.drive_url}/>}</div>
@@ -301,20 +339,58 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
     <button className="pw-primary" disabled={!!busy}>Add to draft</button><button type="button" className="pw-button" onClick={()=>setAdding('')}>Cancel</button></form>
    :<button className="pw-button pw-add" disabled={!!busy} onClick={()=>{setAdding(order.id);setItemName('');setQty(1);setDriveLink('')}}><Plus size={17}/> Add items</button>}
   </section>)}
-  {(loaded.length>0||draft.changes.length>0||draft.additions.length>0||!!draft.message)&&<section className="pw-card pw-save">
+  {(reports.some(report=>report.lines.some(line=>line.status==='packed'))||loaded.length>0||draft.changes.length>0||draft.additions.length>0||!!draft.message)&&<section className="pw-card pw-save">
    <div className="pw-actions"><button className="pw-button" disabled={!!busy} onClick={saveLocally}>Save locally</button>
     <button className="pw-primary" disabled={!!busy||!draft.changes.length&&!draft.additions.length} onClick={saveToSheets}>Save to Google Sheets</button>
-    <button className="pw-button" disabled={!!busy||!loaded.length} onClick={compose}>Form packing message</button></div>
+    <button className="pw-button" disabled={!!busy||!!draft.receipt} onClick={compose}>Form packing message</button></div>
   </section>}
   {composerOpen&&<section className="pw-card pw-composer"><h2>Packing message</h2><label>Message<textarea rows={7} maxLength={4096} value={draft.message} disabled={!!busy} onChange={event=>{setDraft(previous=>({...previous,message:event.target.value}));setSent(false)}}/></label>
    <div className="pw-actions"><button className="pw-button" disabled={!!busy} onClick={()=>run('Copying…',async()=>{await navigator.clipboard.writeText(draft.message);setNotice('Message copied.')})}><Clipboard size={16}/> Copy message</button>
-    <button className="pw-primary" disabled={!telegram||!!busy||sent||!draft.message.trim()} onClick={()=>{
-     if(window.confirm('Send this message to the configured Telegram channel for forwarding?'))void run('Sending to Telegram…',async()=>{
-      await api('/packing-workspace/telegram','POST',{text:draft.message});setSent(true);setNotice('Sent to your Telegram channel.');
+    <button className="pw-primary" disabled={!!busy||(!draft.receipt&&(!telegram||sent||!draft.message.trim()))} onClick={()=>{
+     if(draft.receipt||window.confirm('Send to your Telegram channel, record packed quantities as collected, and move packing issues to missing reports?'))void run('Finishing packing…',async()=>{
+      let receipt=draft.receipt;
+      if(!receipt){
+       if(composedFrom!==packingSnapshot)throw new Error('Packing changed. Form the packing message again before sending.');
+       if(draft.changes.some(change=>!items.some(item=>item.id===change.id))||draft.additions.some(item=>!loaded.includes(item.order_id)))throw new Error('Load all orders with draft changes before sending.');
+       await api(endpoint,'PUT',{changes:draft.changes,additions:draft.additions});
+       const finish={order_ids:loaded,text:draft.message};
+       await api(endpoint+'/check-finish','POST',{...finish,message_id:0});
+       const result=await api('/packing-workspace/telegram','POST',{text:draft.message});
+       receipt={...finish,message_id:result.message_id};
+       const pending={...emptyDraft(),message:draft.message,receipt};
+       setDraft(pending);
+       try{localStorage.setItem(key,JSON.stringify(pending))}catch{/* Receipt remains available in this page. */}
+      }
+      try{await api(endpoint+'/finish','POST',receipt)}catch(reason){throw new Error('Telegram confirmed delivery. Retry finishing packing to save the results. '+errorText(reason))}
+      setSent(true);setDraft(emptyDraft());setComposerOpen(false);
+      try{localStorage.removeItem(key)}catch{/* The saved receipt is safe to retry. */}
+      setNotice('Sent to Telegram. Packing results saved.');
+      await summary();await loadItems(loaded);
      });
-    }}><Send size={16}/> {sent?'Sent':'Send to Telegram channel'}</button></div>
+    }}><Send size={16}/> {draft.receipt?'Retry saving packing results':'Send to Telegram channel'}</button></div>
    {!telegram&&<p className="pw-helper">Configure the Telegram channel to send from Bobkatsu. You can copy the message now.</p>}
   </section>}
+  {reportEdit&&<WorkspaceModal title="Missing report items" onClose={()=>{if(!busy)setReportEdit(null)}}>
+   <form className="pw-stack" onSubmit={event=>{event.preventDefault();void run('Saving missing report…',async()=>{
+    await api(endpoint+'/missing-report','PUT',reportEdit);setReportEdit(null);await summary();
+   })}}>
+    <label>Hashtag or reference<input value={reportEdit.reference} onChange={event=>setReportEdit({...reportEdit,reference:event.target.value})}/></label>
+    {reportEdit.lines.map(line=>{
+     const update=(patch:Partial<ReportLine>)=>setReportEdit({...reportEdit,lines:reportEdit.lines.map(row=>row.id===line.id?{...row,...patch}:row)});
+     return <div className="pw-actions" key={line.id}>
+      <label>Item<input required value={line.name} onChange={event=>update({name:event.target.value})}/></label>
+      <label>Quantity<input required type="number" min={1} max={10000} value={line.quantity} onChange={event=>update({quantity:Number(event.target.value)})}/></label>
+      <label>Status<select value={line.status} onChange={event=>update({status:event.target.value as ReportLine['status']})}>
+       <option value="pending">Pending</option><option value="packed">Packed</option><option value="passed">Found and passed previously</option>
+      </select></label>
+      <button className="pw-button" type="button" disabled={reportEdit.lines.length===1} onClick={()=>setReportEdit({...reportEdit,lines:reportEdit.lines.filter(row=>row.id!==line.id)})}>Remove line</button>
+     </div>;
+    })}
+    <button className="pw-button" type="button" onClick={()=>setReportEdit({...reportEdit,lines:[...reportEdit.lines,{id:crypto.randomUUID(),name:'',quantity:1,status:'pending'}]})}>Add item line</button>
+    <button className="pw-primary" disabled={!!busy}>Save missing report</button>
+    {error&&<p role="alert">{error}</p>}
+   </form>
+  </WorkspaceModal>}
   {modal&&<WorkspaceModal title={modal==='refund'?'Start refund tracking':editing?'Edit hashtag and spreadsheet':'Add hashtag'} onClose={()=>{if(!busy)setModal(null)}}>
    <form className="pw-stack" onSubmit={saveModal}>
     {modal==='hashtag'?<>

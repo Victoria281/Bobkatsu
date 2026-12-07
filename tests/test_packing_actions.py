@@ -32,3 +32,29 @@ def test_mmu_keeps_paste_order_and_removes_buyer_without_erasing_history():
     assert entry['packing_stage'] == 'packed'
     set_stage(db, buyer['id'], 'not_started', day)
     assert active_rows(db, day)[1]['id'] == entry['id']
+
+
+def test_workspace_finishes_partial_order_and_report_once():
+    from backend.packing_workspace import Finalize, ReportEdit, finalize_packing, save_report
+
+    item = {'id': 'item', 'revision': 1, 'buyer_id': 'buyer', 'master_bill_id': 'order',
+            'item_name': 'Photocard', 'ordered_quantity': 3, 'allocations': {'pending': 3},
+            'packing_work_quantities': {'packed': 1, 'find_vinny': 1}}
+    db = {'Buyers': [{'id': 'buyer', 'revision': 1}], 'Items': [item],
+          'Master_Bills': [{'id': 'order', 'bill_name': 'CF23', 'hashtags': ['#CF23']}],
+          'Discrepancies': [], 'Status_History': [], 'MMU_Buyers': []}
+    save_report(db, 'buyer', ReportEdit(id='report', lines=[
+        {'id': 'a', 'name': 'Sticker', 'quantity': 1, 'status': 'packed'},
+        {'id': 'b', 'name': 'Badge', 'quantity': 1},
+    ]))
+    receipt = Finalize(order_ids=['order'], message_id=17, text='Packed one photocard and one sticker')
+    finalize_packing(db, 'buyer', receipt)
+    finalize_packing(db, 'buyer', receipt)
+    assert item['allocations'] == {'pending': 1, 'received': 1, 'missing': 1}
+    assert item['packing_work_quantities'] == {}
+    original, generated = db['Discrepancies']
+    assert original['status'] == 'open'
+    assert [line['status'] for line in original['packing_lines']] == ['passed', 'pending']
+    assert generated['reference'] == '#CF23'
+    assert 'find vinny' in generated['description']
+    assert len(db['Status_History']) == 2

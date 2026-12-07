@@ -26,14 +26,14 @@ test('mobile workspace loads scoped lists and selected items and saves a packing
  expect(requests).not.toContain('/api/packing-workspace/buyers/101/items');
  await order.check();
  await page.getByRole('button',{name:'Load 1 order'}).click();
- await page.getByLabel('Packing status for Acrylic stand').selectOption('packed');
+ await page.getByLabel('Packed quantity for Acrylic stand').fill('1');
  await page.getByRole('button',{name:'Save locally'}).click();
  await expect(page.getByRole('status')).toContainText('Draft saved on this device');
  await page.getByRole('button',{name:'Form packing message'}).click();
  await expect(page.getByRole('textbox',{name:'Message',exact:true})).toHaveValue(/#thaibookfair/);
  await page.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(page.getByRole('status')).toContainText('Saved to Google Sheets');
- await expect(page.getByLabel('Packing status for Acrylic stand')).toHaveValue('packed');
+ await expect(page.getByLabel('Packed quantity for Acrylic stand')).toHaveValue('1');
  await expect(page.getByRole('button',{name:'Send to Telegram channel'})).toBeDisabled();
  expect(requests).not.toContain('/api/data');
  expect(requests.some(path=>path.startsWith('/api/media/'))).toBe(false);

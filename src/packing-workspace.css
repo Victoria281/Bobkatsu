@@ -102,3 +102,7 @@ body{margin:0;background:#171212}
 .pw-refund-items small{color:#beaaa6}
 .pw-refund-items .pw-actions{margin-top:8px}
 .pw-refund-link{margin:8px 18px}
+
+.pw-quantities{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.pw-quantities label{display:grid;gap:4px;font-size:13px}
+.pw-quantities input{width:100%;min-width:0}
