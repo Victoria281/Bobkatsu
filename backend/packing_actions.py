@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from io import BytesIO
 from typing import Literal
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
@@ -35,15 +36,43 @@ class OrderEdit(Body):
     original_hashtag: str | None = Field(default=None, max_length=100)
 
 
-class RefundDraft(Body):
-    item_id: str | None = None
-    name: str = Field(default='', max_length=500)
-    hashtag: str = Field(default='', max_length=100)
-    reason: Literal['cannot_find', 'unsecured', 'other']
-    notes: str = Field(default='', max_length=2000)
+class RefundCost(Body):
     currency: str = Field(pattern=r'^[A-Za-z]{3}$')
     amount: Decimal = Field(ge=0, max_digits=14, decimal_places=4)
     rate: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=8)
+
+
+RefundReason = Literal['cannot_find', 'unsecured', 'other']
+
+
+class RefundDraft(RefundCost):
+    item_id: str | None = None
+    name: str = Field(default='', max_length=500)
+    hashtag: str = Field(default='', max_length=100)
+    reason: RefundReason
+    notes: str = Field(default='', max_length=2000)
+
+
+RefundWorkflow = Literal['none', 'vinny_to_check', 'done']
+
+
+class RefundLine(Body):
+    id: str = Field(min_length=1, max_length=100)
+    revision: int = Field(ge=0)
+    name: str | None = Field(default=None, max_length=500)
+    hashtag: str | None = Field(default=None, max_length=100)
+    notes: str | None = Field(default=None, max_length=2000)
+    reason: RefundReason | None = None
+    quantity: int | None = Field(default=None, ge=1, le=1_000_000)
+    item_id: str | None = Field(default=None, max_length=100)
+    cost: RefundCost | None = None
+    workflow: RefundWorkflow | None = None
+    urgent: bool | None = None
+
+
+class RefundEdits(Body):
+    request_id: UUID
+    lines: list[RefundLine] = Field(min_length=1, max_length=500)
 
 
 class RefundState(Body):
@@ -194,7 +223,16 @@ def edit_order(db, order_id, body):
     return {'updated': len(group)}
 
 
-def make_refund(db, buyer_id, body):
+def converted_refund_cost(body):
+    currency = body.currency.upper()
+    rate = Decimal(1) if currency == 'SGD' else body.rate
+    if rate is None:
+        raise ValueError('Enter the SGD conversion rate.')
+    amount = (body.amount * rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    return currency, rate, float(amount)
+
+
+def make_refund(db, buyer_id, body, *, key=None, quantity=None):
     from .buyer_workflows import save_followup
     buyer = get(db, 'Buyers', buyer_id)
     item = get(db, 'Items', body.item_id) if body.item_id else None
@@ -203,19 +241,94 @@ def make_refund(db, buyer_id, body):
     name = body.name.strip() or (item['item_name'] if item else '')
     if not name:
         raise ValueError('Enter an item name.')
-    currency = body.currency.upper()
-    rate = Decimal(1) if currency == 'SGD' else body.rate
-    if rate is None:
-        raise ValueError('Enter the SGD conversion rate.')
-    amount = (body.amount * rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    currency, rate, amount = converted_refund_cost(body)
     reference = checked_tag(body.hashtag) if body.hashtag.strip() else ''
     if not reference and item:
         order = get(db, 'Master_Bills', item['master_bill_id'])
         reference = (order.get('hashtags') or [''])[0]
     row = save_followup(db, buyer, {'description': name, 'kind': 'refund', 'item_ids': [item['id']] if item else [],
-                                   'reference': reference, 'whole_order': False, 'amount': float(amount), 'notes': body.notes})
+                                   'reference': reference, 'whole_order': False, 'amount': amount, 'notes': body.notes,
+                                   'item_quantities': [{'item_id': item['id'], 'quantity': quantity}]
+                                   if item and quantity is not None else []}, record_id=key)
+    if quantity is not None:
+        row['refund_quantity'] = quantity
     row.update(refund_reason=body.reason, original_amount=str(body.amount), original_currency=currency, sgd_rate=str(rate))
     return row
+
+
+def save_refund_lines(db, buyer_id, body):
+    buyer = get(db, 'Buyers', buyer_id)
+    if buyer.get('dismissed') or buyer.get('ignored'):
+        raise ValueError('Buyer is no longer available.')
+    if len({line.id for line in body.lines}) != len(body.lines):
+        raise ValueError('Each refund line can be saved only once per request.')
+    request_id = str(body.request_id)
+    legacy = {row['id']: row for row in db['Refunds']}
+    followups = {row['id']: row for row in db['Buyer_Followups']}
+    for line in body.lines:
+        row = followups.get(line.id) or legacy.get(line.id)
+        if row:
+            if (row.get('buyer_id') != buyer_id or row.get('dismissed') or row.get('ignored')
+                    or (line.id in followups and row.get('kind') != 'refund')):
+                raise ValueError('Refund does not belong to this buyer.')
+            if row.get('refund_edit_request') == request_id:
+                continue
+            if row['revision'] != line.revision:
+                raise HTTPException(409, 'A refund changed after this draft was opened. Your draft is still saved locally.')
+            edit_refund_line(row, line, line.id not in followups, db)
+            row.update(revision=row['revision'] + 1, updated_at=now())
+        else:
+            if line.revision:
+                raise HTTPException(409, 'A refund is no longer available. Your draft is still saved locally.')
+            try:
+                if str(UUID(line.id)) != line.id:
+                    raise ValueError()
+            except ValueError:
+                raise ValueError('New refund lines require a unique ID.') from None
+            if line.cost is None or line.quantity is None:
+                raise ValueError('Enter a quantity and total refund cost.')
+            row = make_refund(db, buyer_id, RefundDraft(
+                **line.cost.model_dump(), item_id=line.item_id, name=line.name or '',
+                hashtag=line.hashtag or '', notes=line.notes or '', reason=line.reason or 'other',
+            ), key=line.id, quantity=line.quantity)
+        if line.workflow is not None:
+            row['refund_workflow'] = line.workflow
+        if line.urgent is not None:
+            row['refund_urgent'] = line.urgent
+        row['refund_edit_request'] = request_id
+
+
+def edit_refund_line(row, line, legacy, db):
+    if line.item_id is not None:
+        raise ValueError('An existing refund keeps its original item links.')
+    if line.name is not None:
+        if not line.name.strip():
+            raise ValueError('Enter an item name.')
+        row['description'] = line.name.strip()
+    if line.hashtag is not None:
+        row['reference'] = checked_tag(line.hashtag) if line.hashtag.strip() else ''
+    if line.notes is not None:
+        row['notes'] = line.notes
+    if line.reason is not None:
+        row['refund_reason'] = line.reason
+    if line.quantity is not None:
+        item_ids = [row['item_id']] if row.get('item_id') else row.get('item_ids') or []
+        if item_ids and line.quantity > sum(get(db, 'Items', key)['ordered_quantity'] for key in item_ids):
+            raise ValueError('Refund quantity exceeds ordered quantity.')
+        row['refund_quantity'] = line.quantity
+        if not legacy and len(item_ids) == 1 and not row.get('whole_order'):
+            row['item_quantities'] = [{'item_id': item_ids[0], 'quantity': line.quantity}]
+    if line.cost and legacy:
+        # This table stores proposed and confirmed payments in their native currency.
+        currency = line.cost.currency.upper()
+        if row.get('confirmed_amount') is not None and currency != (row.get('currency') or 'SGD'):
+            raise ValueError('The currency of a confirmed payment cannot be changed.')
+        row.update(proposed_amount=float(line.cost.amount), currency=currency)
+        if row.get('original_amount') is not None:
+            row.update(original_amount=str(line.cost.amount), original_currency=currency)
+    elif line.cost:
+        currency, rate, sgd = converted_refund_cost(line.cost)
+        row.update(amount=sgd, original_amount=str(line.cost.amount), original_currency=currency, sgd_rate=str(rate))
 
 
 def transition_refund(db, buyer_id, key, state):

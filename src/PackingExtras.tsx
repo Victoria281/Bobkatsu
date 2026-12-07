@@ -7,7 +7,15 @@ export const packingStages={
  find_vinny:'Find Vinny',found_items:'Found items',packed:'Packed',
 };
 export type PackingStage=keyof typeof packingStages;
-export type RefundRow={id:string;description:string;reference:string;status:string;amount?:number;reason?:string;notes?:string;original_amount?:string;original_currency?:string;editable?:boolean};
+export const refundReasons={cannot_find:'Cannot find',unsecured:'Unsecured',other:'Other'};
+export type RefundReason=keyof typeof refundReasons;
+export const refundWorkflow={none:'None',vinny_to_check:'Vinny to check',done:'Done'};
+export type RefundWorkflow=keyof typeof refundWorkflow;
+export type RefundRow={
+ id:string;revision:number;description:string;reference:string;status:string;quantity:number;currency:string;
+ amount?:number;reason?:string;notes?:string;original_amount?:string;original_currency?:string;rate?:string;
+ editable?:boolean;legacy:boolean;confirmed_amount?:number;workflow:RefundWorkflow;urgent:boolean;item_ids:string[];buyer_bill_id?:string;
+};
 const sgd=(amount:number)=>new Intl.NumberFormat('en-SG',{style:'currency',currency:'SGD'}).format(amount);
 const errors=(error:unknown)=>error instanceof Error?error.message:String(error);
 const dateLabel=(value:string)=>new Intl.DateTimeFormat('en-SG',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Singapore'}).format(new Date(value+'T00:00:00+08:00'));
@@ -70,9 +78,11 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
  return <div className="pw-refund-items">
   {!open.length&&<p className="pw-state">No open refunds.</p>}
   {open.map(row=><article key={row.id}>
-   <strong>{row.description||'Refund'}</strong> <small>{row.reference} · {typeof row.amount==='number'?sgd(row.amount):'Amount pending'}</small>
-   {row.original_currency&&row.original_currency!=='SGD'&&<p>{row.original_amount} {row.original_currency}</p>}
-   {row.reason&&<p>{({cannot_find:'Cannot find',unsecured:'Unsecured',other:'Other'} as Record<string,string>)[row.reason]||row.reason}</p>}
+   <strong>{row.description||'Refund'}</strong> <small>{row.reference||'Refund'} · Qty {row.quantity} · {typeof row.amount==='number'?new Intl.NumberFormat('en-SG',{style:'currency',currency:row.currency}).format(row.amount):'Amount pending'}</small>
+   {row.workflow!=='none'&&<p>{refundWorkflow[row.workflow]}</p>}
+   {row.urgent&&<p>Urgent</p>}
+   {row.original_currency&&row.original_currency!==row.currency&&<p>{row.original_amount} {row.original_currency}</p>}
+   {row.reason&&<p>{refundReasons[row.reason as RefundReason]||row.reason}</p>}
    {row.notes&&<p>{row.notes}</p>}
    {row.editable&&<div className="pw-actions">{Object.entries({settled:'Settled',missing_item:'Move to missing items',rejected:'Reject'}).map(([status,label])=>
     <button key={status} className="pw-button" disabled={!!busy} onClick={async()=>{

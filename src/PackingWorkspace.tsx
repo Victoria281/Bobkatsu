@@ -2,7 +2,8 @@ import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowLeft,ArrowRight,Check,ChevronRight,Clipboard,ExternalLink,Flower2,Hash,LogOut,Plus,Search,Send,Users,X} from 'lucide-react';
 import {api} from './model';
 import './packing-workspace.css';
-import {DrivePicture,MmuQueue,RefundBuyerRow,Refunds,WorkspaceModal,packingStages,type PackingStage,type RefundRow} from './PackingExtras';
+import {DrivePicture,MmuQueue,RefundBuyerRow,WorkspaceModal,packingStages,type PackingStage} from './PackingExtras';
+import {BuyerRefunds} from './BuyerRefunds';
 
 const statuses={
  packed:'Packed',unable_to_find:'Unable to find',pending:'Pending',not_secured:'Not secured',find_vinny:'Find Vinny',
@@ -69,7 +70,7 @@ export function PackingWorkspace(){
      try{await api('/auth/login','POST',{password});setAuth(true);setPassword('')}catch(reason){setError(errorText(reason))}finally{setBusy(false)}
     }}><label>Admin password<input type="password" autoComplete="current-password" value={password} onChange={event=>setPassword(event.target.value)} required/></label>
      <button className="pw-primary" disabled={busy}>{busy?'Signing in…':'Sign in'}</button></form></section>
-    :buyer?<BuyerOrders key={buyer.id} buyer={buyer} workspace={workspace} initialQuery={hashtag} showRefunds={tab==='refunds'} returnLabel={hashtag||tabs[tab]} onBack={()=>setBuyer(null)}/>
+    :buyer?<BuyerOrders key={buyer.id} buyer={buyer} workspace={workspace} initialQuery={hashtag} startOnRefunds={tab==='refunds'} returnLabel={hashtag||tabs[tab]} onBack={()=>setBuyer(null)}/>
     :<>
      {tab==='buyers'&&!hashtag&&<MmuQueue onOpen={setBuyer}/>}
      {hashtag&&<button className="pw-back" onClick={()=>pickTab('hashtags')}><ArrowLeft size={17}/> Hashtags</button>}
@@ -98,28 +99,25 @@ export function PackingWorkspace(){
  </div>;
 }
 
-function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBack}:{buyer:Buyer;workspace:string;initialQuery:string;showRefunds:boolean;returnLabel:string;onBack:()=>void}){
+function BuyerOrders({buyer,workspace,initialQuery,startOnRefunds,returnLabel,onBack}:{buyer:Buyer;workspace:string;initialQuery:string;startOnRefunds:boolean;returnLabel:string;onBack:()=>void}){
  const key='packing-workspace:'+workspace+':'+buyer.id;
  const [draft,setDraft]=useState<Draft>(()=>{
   try{const data=JSON.parse(localStorage.getItem(key)||'null');return Array.isArray(data?.changes)&&Array.isArray(data?.additions)?data:emptyDraft()}catch{return emptyDraft()}
  });
- const [orders,setOrders]=useState<Order[]>([]),[reports,setReports]=useState<Report[]>([]),[refunds,setRefunds]=useState<RefundRow[]>([]),[items,setItems]=useState<Item[]>([]);
+ const [orders,setOrders]=useState<Order[]>([]),[reports,setReports]=useState<Report[]>([]),[items,setItems]=useState<Item[]>([]);
  const [query,setQuery]=useState(initialQuery),[selected,setSelected]=useState<string[]>([]),[loaded,setLoaded]=useState<string[]>([]);
  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [adding,setAdding]=useState(''),[itemName,setItemName]=useState(''),[qty,setQty]=useState(1),[driveLink,setDriveLink]=useState('');
  const [telegram,setTelegram]=useState(false),[sent,setSent]=useState(false),[composerOpen,setComposerOpen]=useState(!!draft.message);
  const work=useRef(false);
  const [stage,setStage]=useState<PackingStage>('not_packing'),[mmuDate,setMmuDate]=useState(''),[followUp,setFollowUp]=useState(!!buyer.follow_up);
- const [modal,setModal]=useState<'hashtag'|'refund'|null>(null),[editing,setEditing]=useState<Order|null>(null);
+ const [modal,setModal]=useState<'hashtag'|null>(null),[editing,setEditing]=useState<Order|null>(null);
  const [tag,setTag]=useState(''),[sheet,setSheet]=useState(''),[modalError,setModalError]=useState('');
- const [refundItem,setRefundItem]=useState(''),[refundName,setRefundName]=useState(''),[refundReason,setRefundReason]=useState('cannot_find');
- const [refundNotes,setRefundNotes]=useState(''),[refundCurrency,setRefundCurrency]=useState('SGD'),[refundAmount,setRefundAmount]=useState(''),[refundRate,setRefundRate]=useState('');
- const [refundOrder,setRefundOrder]=useState(''),[refundOptions,setRefundOptions]=useState<Item[]>([]);
- const polling=useRef<number|null>(null), mounted=useRef(false), refundRequest=useRef(0);
+ const [profileTab,setProfileTab]=useState(startOnRefunds?'refunds':'packing');
+ const [openedRefunds,setOpenedRefunds]=useState(startOnRefunds),[addRefund,setAddRefund]=useState(0);
+ const polling=useRef<number|null>(null), mounted=useRef(false);
  const endpoint='/packing-workspace/buyers/'+encodeURIComponent(buyer.id);
- const loadRefunds=async()=>setRefunds((await api(endpoint+'/refunds')).refunds);
-
- const summary=async()=>{const value=await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+(showRefunds?'?refunds=true':''));setOrders(value.orders);setReports(value.reports);setRefunds(value.refunds||[]);setStage(value.stage);setMmuDate(value.mmu_date);setFollowUp(!!value.buyer.follow_up)};
+ const summary=async()=>{const value=await api(endpoint);setOrders(value.orders);setReports(value.reports);setStage(value.stage);setMmuDate(value.mmu_date);setFollowUp(!!value.buyer.follow_up)};
  useEffect(()=>{
   mounted.current=true;
   summary().catch(reason=>setError(errorText(reason))).finally(()=>setLoading(false));
@@ -229,27 +227,16 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
   if(work.current)return;
   work.current=true;setBusy('Saving…');
   try{
-   if(modal==='hashtag'){
-    if(editing)await api('/packing-workspace/orders/'+encodeURIComponent(editing.id),'PATCH',{hashtag:tag,original_hashtag:editing.hashtags[0]||null,spreadsheet_url:sheet});
-    else await api(endpoint+'/orders','POST',{hashtag:tag});
-    await summary();
-   }else{
-    const order=orders.find(row=>row.id===refundOrder);
-    await api(endpoint+'/refunds','POST',{item_id:refundItem||null,name:refundName,hashtag:order?.hashtags[0]||'',
-     reason:refundReason,notes:refundNotes,amount:refundAmount,currency:refundCurrency,rate:refundCurrency.toUpperCase()==='SGD'?null:refundRate});
-    await loadRefunds();
-   }
-   setModal(null);setNotice(modal==='refund'?'Refund tracking added.':'Hashtag saved.');
+   if(editing)await api('/packing-workspace/orders/'+encodeURIComponent(editing.id),'PATCH',{hashtag:tag,original_hashtag:editing.hashtags[0]||null,spreadsheet_url:sheet});
+   else await api(endpoint+'/orders','POST',{hashtag:tag});
+   await summary();
+   setModal(null);setNotice('Hashtag saved.');
   }catch(reason){setModalError(errorText(reason))}finally{work.current=false;setBusy('')}
  };
- const openRefund=()=>{
-  setRefundName('');setRefundOrder('');setRefundItem('');setRefundOptions([]);setRefundReason('cannot_find');
-  setRefundNotes('');setRefundAmount('');setRefundCurrency('SGD');setRefundRate('');setModalError('');setModal('refund');
- };
- const chooseRefundOrder=async(id:string)=>{
-  setRefundOrder(id);setRefundItem('');setRefundOptions([]);setModalError('');
-  const request=++refundRequest.current;
-  if(id)try{const result=await api(endpoint+'/items','POST',{order_ids:[id]});if(request===refundRequest.current)setRefundOptions(result.items)}catch(reason){if(request===refundRequest.current)setModalError(errorText(reason))}
+ const openRefunds=(add=false)=>{
+  if(add)setAddRefund(value=>value+1);
+  setOpenedRefunds(true);
+  setProfileTab('refunds');
  };
  const uploadDrive=async(file?:File)=>{
   if(!file)return;
@@ -270,6 +257,12 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
  return <>
   <button className="pw-back" onClick={onBack}><ArrowLeft size={17}/> {returnLabel}</button>
   <div className="pw-page-heading"><h1>{buyer.display_name||buyer.username||'Buyer'}</h1>{buyer.username&&<p>@{buyer.username}</p>}</div>
+  <nav className="pw-tabs" aria-label="Buyer sections">
+   <button type="button" className={profileTab==='packing'?'active':''} aria-pressed={profileTab==='packing'} onClick={()=>setProfileTab('packing')}>Packing</button>
+   <button type="button" className={profileTab==='refunds'?'active':''} aria-pressed={profileTab==='refunds'} onClick={()=>openRefunds()}>Refunds</button>
+  </nav>
+  {openedRefunds&&<div hidden={profileTab!=='refunds'}><BuyerRefunds buyerId={buyer.id} orders={orders} addOnOpen={addRefund}/></div>}
+  <div className="pw-buyer-packing" hidden={profileTab!=='packing'}>
   <section className="pw-card pw-buyer-actions">
    <div className="pw-actions">
     {stage==='not_packing'?<button className="pw-primary" disabled={!!busy||loading} onClick={()=>changeStage('not_started')}>Start packing</button>:<label>Packing status<select aria-label="Packing status" value={stage} disabled={!!busy} onChange={event=>changeStage(event.target.value as PackingStage)}>
@@ -277,7 +270,7 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
     </select></label>}
     {stage!=='not_packing'&&mmuDate&&<span className="pw-helper">{mmuDate} MMU</span>}
     <button className="pw-button" disabled={!!busy||polling.current!==null} onClick={syncBilling}>Sync new Telegram bills</button>
-    <button className="pw-button" disabled={!!busy} onClick={openRefund}>Start refund tracking</button>
+    <button className="pw-button" disabled={!!busy} onClick={()=>openRefunds(true)}>Start refund tracking</button>
     <button className="pw-button" aria-pressed={followUp} disabled={!!busy} onClick={()=>run('Updating follow-up…',async()=>{
      await api('/buyers/'+encodeURIComponent(buyer.id)+'/tags','PATCH',{tag:'Follow up',enabled:!followUp});setFollowUp(!followUp);
     })}>{followUp?'Remove follow-up tag':'Tag for follow-up'}</button>
@@ -305,9 +298,6 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
    </article>):<p className="pw-state">No missing item reports.</p>}
 
   </details>
-  {(showRefunds||refunds.length>0)&&<details className="pw-card pw-reports" open>
-   <summary>Refund follow-up</summary><Refunds buyerId={buyer.id} rows={refunds} onChanged={loadRefunds}/>
-  </details>}
   {loadedOrders.map(order=><section className="pw-card pw-loaded" key={order.id}>
    <div className="pw-section-head"><div><h2>{order.hashtags.join(' · ')||order.name}</h2>{order.hashtags.length>0&&<p>{order.name}</p>}</div>
     <div className="pw-actions">{sheetUrl(order.spreadsheet_url)&&<a className="pw-button" href={order.spreadsheet_url} target="_blank" rel="noreferrer">Open spreadsheet <ExternalLink size={15}/></a>}<button className="pw-button" disabled={!!busy} onClick={()=>openOrder(order)}>Edit hashtag &amp; link</button></div></div>
@@ -391,26 +381,16 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
     {error&&<p role="alert">{error}</p>}
    </form>
   </WorkspaceModal>}
-  {modal&&<WorkspaceModal title={modal==='refund'?'Start refund tracking':editing?'Edit hashtag and spreadsheet':'Add hashtag'} onClose={()=>{if(!busy)setModal(null)}}>
+  {modal&&<WorkspaceModal title={editing?'Edit hashtag and spreadsheet':'Add hashtag'} onClose={()=>{if(!busy)setModal(null)}}>
    <form className="pw-stack" onSubmit={saveModal}>
-    {modal==='hashtag'?<>
-     <label>Hashtag<input value={tag} onChange={event=>setTag(event.target.value)} placeholder="#CF23" required/></label>
-     {editing&&<><label>Spreadsheet link<input type="url" value={sheet} onChange={event=>setSheet(event.target.value)} placeholder="https://docs.google.com/spreadsheets/…"/></label><p className="pw-helper">This updates the hashtag and link for every buyer with this hashtag.</p></>}
-    </>:<>
-     <label>Hashtag or order<select value={refundOrder} onChange={event=>void chooseRefundOrder(event.target.value)}><option value="">No linked order</option>{orders.map(order=><option key={order.id} value={order.id}>{order.hashtags.join(', ')||order.name}</option>)}</select></label>
-     {!!refundOptions.length&&<label>Purchased item<select value={refundItem} onChange={event=>setRefundItem(event.target.value)}><option value="">Enter my own item</option>{refundOptions.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
-     {!refundItem&&<label>Item name<input value={refundName} onChange={event=>setRefundName(event.target.value)} required/></label>}
-     <label>Reason<select value={refundReason} onChange={event=>setRefundReason(event.target.value)}><option value="cannot_find">Cannot find</option><option value="unsecured">Unsecured</option><option value="other">Other</option></select></label>
-     <label>Notes<textarea value={refundNotes} onChange={event=>setRefundNotes(event.target.value)} rows={2}/></label>
-     <div className="pw-actions"><label>Currency<input value={refundCurrency} onChange={event=>setRefundCurrency(event.target.value.toUpperCase())} pattern="[A-Za-z]{3}" maxLength={3} required/></label>
-     <label>Cost<input type="number" min="0" step="0.0001" value={refundAmount} onChange={event=>setRefundAmount(event.target.value)} required/></label></div>
-     {refundCurrency.toUpperCase()!=='SGD'&&<label>SGD per 1 {refundCurrency||'unit'}<input type="number" min="0.00000001" step="0.00000001" value={refundRate} onChange={event=>setRefundRate(event.target.value)} required/></label>}
-    </>}
+    <label>Hashtag<input value={tag} onChange={event=>setTag(event.target.value)} placeholder="#CF23" required/></label>
+    {editing&&<><label>Spreadsheet link<input type="url" value={sheet} onChange={event=>setSheet(event.target.value)} placeholder="https://docs.google.com/spreadsheets/…"/></label><p className="pw-helper">This updates the hashtag and link for every buyer with this hashtag.</p></>}
     <button className="pw-primary" disabled={!!busy}>{busy||'Save'}</button>
     {modalError&&<p className="pw-error" role="alert">{modalError}</p>}
    </form>
   </WorkspaceModal>}
   {(busy||notice)&&<div className="pw-notice" role="status">{!busy&&<Check size={16}/>} {busy||notice}</div>}
   {error&&<p className="pw-error" role="alert">{error}</p>}
+  </div>
  </>;
 }

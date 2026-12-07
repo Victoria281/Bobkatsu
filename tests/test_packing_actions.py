@@ -58,3 +58,105 @@ def test_workspace_finishes_partial_order_and_report_once():
     assert generated['reference'] == '#CF23'
     assert 'find vinny' in generated['description']
     assert len(db['Status_History']) == 2
+
+
+def test_refund_lines_preserve_legacy_payments_and_links(tmp_path):
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+    import pytest
+
+    from backend.packing_actions import RefundEdits, save_refund_lines
+    from backend.packing_workspace import refund_rows
+    from backend.store import Repository
+
+    repo = Repository(tmp_path, demo=True)
+    db = repo.snapshot()
+    original = db['Refunds'][0]
+    buyer = original['buyer_id']
+
+    def seed_payment(db):
+        db['Refunds'][0].update(refund_status='partial', proposed_amount=20, confirmed_amount=5, currency='USD')
+
+    repo.mutate(seed_payment)
+    saved = repo.snapshot()['Refunds'][0]
+    linked = next(item for item in db['Items'] if item['id'] == saved['item_id'])
+    new_id = str(uuid4())
+    batch = RefundEdits(request_id=uuid4(), lines=[
+        {'id': saved['id'], 'revision': saved['revision'], 'workflow': 'vinny_to_check', 'urgent': True},
+        {'id': new_id, 'revision': 0, 'item_id': linked['id'], 'quantity': 1,
+         'cost': {'amount': '10.25', 'currency': 'USD', 'rate': '1.31'}, 'workflow': 'done', 'notes': 'Buyer requested a refund'},
+    ])
+    for _ in range(2):
+        repo.mutate(lambda db: save_refund_lines(db, buyer, batch))
+    reloaded = repo.snapshot()
+    payment = reloaded['Refunds'][0]
+    assert payment == {**saved, 'revision': saved['revision'] + 1,
+                       'refund_workflow': 'vinny_to_check', 'refund_urgent': True,
+                       'updated_at': payment['updated_at'], 'refund_edit_request': str(batch.request_id)}
+    line, added = refund_rows(reloaded, buyer)
+    assert line['item_ids'] == [linked['id']]
+    assert line['workflow'] == 'vinny_to_check'
+    assert added['status'] == 'pending'
+    assert added['workflow'] == 'done'
+    assert added['amount'] == 13.43
+    assert added['original_amount'] == '10.25'
+    assert reloaded['Buyer_Followups'][0]['item_quantities'] == [{'item_id': linked['id'], 'quantity': 1}]
+    assert reloaded['Items'] == db['Items']
+    stale = RefundEdits(request_id=uuid4(), lines=[
+        {'id': new_id, 'revision': added['revision'], 'notes': 'This edit must roll back'},
+        {'id': saved['id'], 'revision': saved['revision'], 'urgent': False},
+    ])
+    with pytest.raises(HTTPException) as error:
+        repo.mutate(lambda db: save_refund_lines(db, buyer, stale))
+    assert error.value.status_code == 409
+    assert repo.snapshot() == reloaded
+
+
+def test_refund_lines_retry_failed_google_batch(tmp_path):
+    import json
+    import time
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    import pytest
+
+    from backend.packing_actions import RefundEdits, save_refund_lines
+    from backend.store import Repository, TABLES
+
+    repo = Repository(tmp_path, demo=False)
+    repo.sheet_id = 'test-sheet'
+    baseline = empty()
+    buyer = add(baseline, 'Buyers', id='buyer')
+    repo.cache, repo.cached_at = baseline, time.monotonic()
+    service = repo._service = MagicMock()
+    service.get.return_value.execute.return_value = {
+        'sheets': [{'properties': {'title': table, 'sheetId': index, 'gridProperties': {'rowCount': 1000}}}
+                   for index, table in enumerate(TABLES)],
+    }
+    # The test workbook starts with an empty grid for all updated tables.
+    service.values.return_value.batchGet.side_effect = lambda **kwargs: MagicMock(
+        execute=lambda: {'valueRanges': [
+            {'values': [[buyer['id'], buyer['revision'], json.dumps(buyer)]]} if name.startswith("'Buyers'!A2:") else {}
+            for name in kwargs['ranges']
+        ]},
+    )
+    service.batchUpdate.return_value.execute.side_effect = [RuntimeError('test Sheets rejection'), {}]
+    line_id = str(uuid4())
+    batch = RefundEdits(request_id=uuid4(), lines=[
+        {'id': line_id, 'revision': 0, 'name': 'Old pin', 'quantity': 2, 'cost': {'currency': 'SGD', 'amount': '12.50'}},
+    ])
+    with pytest.raises(RuntimeError, match='test Sheets rejection'):
+        repo.mutate(lambda db: save_refund_lines(db, buyer['id'], batch))
+    for _ in range(2):
+        repo.mutate(lambda db: save_refund_lines(db, buyer['id'], batch))
+    assert service.batchUpdate.call_count == 2
+    write = service.batchUpdate.call_args.kwargs
+    assert write['spreadsheetId'] == 'test-sheet'
+    followups = [request['updateCells'] for request in write['body']['requests'] if 'updateCells' in request
+                 and request['updateCells']['range']['sheetId'] == TABLES.index('Buyer_Followups')]
+    assert len(followups) == 1
+    rows = followups[0]['rows']
+    assert len(rows) == 2  # Header and one item.
+    data = json.loads(rows[1]['values'][2]['userEnteredValue']['stringValue'])
+    assert (data['id'], data['refund_quantity'], data['amount']) == (line_id, 2, 12.50)

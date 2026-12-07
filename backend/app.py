@@ -47,7 +47,7 @@ async def lifespan(app):
 app = FastAPI(title='Oshikatsu World · Admin API', lifespan=lifespan)
 frontend_url = os.getenv('FRONTEND_URL', 'http://localhost:5173').rstrip('/')
 app.add_middleware(CORSMiddleware, allow_origins=[frontend_url], allow_credentials=True,
-                   allow_methods=['GET', 'POST', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'X-CSRF-Token'])
+                   allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'X-CSRF-Token'])
 
 
 @app.exception_handler(ValueError)
@@ -538,6 +538,8 @@ def save_refund(db, body, key=None):
         raise ValueError('Enter an explicit confirmed refund amount')
     row = get(db, 'Refunds', key) if key else add(db, 'Refunds', buyer_id=(item or bill)['buyer_id'])
     row.update(**body.model_dump(), refunded_at=now() if body.refund_status in ('partial', 'refunded') else None)
+    if key:
+        row.update(revision=row['revision'] + 1, updated_at=now())
     # Financial confirmation never silently moves physical quantity allocations.
     return row
 

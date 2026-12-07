@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .domain import add, get, now, stable, transition
 from .importer import import_item
-from .packing_actions import active_rows, register_actions, saturday, set_stage
+from .packing_actions import RefundEdits, active_rows, register_actions, saturday, save_refund_lines, set_stage
 
 PackingStatus = Literal['packed', 'unable_to_find', 'pending', 'not_secured', 'find_vinny']
 SUMMARY_TABLES = ('Buyers', 'Buyer_Bills', 'Master_Bills', 'Items', 'Discrepancies')
@@ -178,13 +178,36 @@ def apply_save(db, buyer_id, body):
 
 
 def refund_rows(db, key):
-    return [{'id': row['id'], 'description': row.get('description') or row.get('reason') or '',
-                  'reference': row.get('reference') or 'Refund', 'status': row.get('refund_status') or row.get('status') or '',
-                  'amount': row.get('amount', row.get('proposed_amount')), 'notes': row.get('notes') or '',
-                  'original_amount': row.get('original_amount'), 'original_currency': row.get('original_currency'),
-                  'reason': row.get('refund_reason') or row.get('reason'), 'editable': True}
-                 for row in visible(db.get('Refunds', []) + [row for row in db.get('Buyer_Followups', [])
-                                    if row.get('kind') == 'refund']) if row.get('buyer_id') == key]
+    legacy = visible(db.get('Refunds', []))
+    followups = [row for row in visible(db.get('Buyer_Followups', [])) if row.get('kind') == 'refund']
+    items = {row['id']: row for row in db.get('Items', [])}
+    bills = {row['id']: row for row in db.get('Buyer_Bills', [])}
+    orders = {row['id']: row for row in db.get('Master_Bills', [])}
+    rows = []
+    for row, is_legacy in [(row, True) for row in legacy] + [(row, False) for row in followups]:
+        if row.get('buyer_id') != key:
+            continue
+        item_ids = ([row['item_id']] if row.get('item_id') else []) if is_legacy else row.get('item_ids') or []
+        item = items.get(item_ids[0], {}) if item_ids else {}
+        bill = bills.get(row.get('buyer_bill_id'), {})
+        order = orders.get(item.get('master_bill_id') or bill.get('master_bill_id'), {})
+        status = row.get('refund_status' if is_legacy else 'status') or ''
+        currency = (row.get('currency') or 'SGD') if is_legacy else 'SGD'
+        amount = row.get('proposed_amount' if is_legacy else 'amount')
+        quantity = row.get('refund_quantity') or sum(q['quantity'] for q in row.get('item_quantities') or []) or 1
+        rows.append({
+            'id': row['id'], 'revision': row['revision'], 'status': status, 'editable': True,
+            'description': row.get('description') or item.get('item_name') or order.get('bill_name') or row.get('reason') or '',
+            'reference': row.get('reference', (order.get('hashtags') or [''])[0]) or '',
+            'quantity': quantity, 'item_ids': item_ids, 'buyer_bill_id': row.get('buyer_bill_id'),
+            'amount': amount, 'currency': currency, 'notes': row.get('notes') or '',
+            'original_amount': row.get('original_amount'), 'original_currency': row.get('original_currency'),
+            'rate': row.get('sgd_rate'), 'reason': row.get('refund_reason') or row.get('reason'),
+            'confirmed_amount': row.get('confirmed_amount'), 'legacy': is_legacy,
+            'workflow': row.get('refund_workflow', 'done' if status in ('refunded', 'completed') else 'none'),
+            'urgent': bool(row.get('refund_urgent')),
+        })
+    return rows
 
 
 class ReportLine(Strict):
@@ -362,7 +385,18 @@ def create_router(repo, admin):
 
     @router.get('/buyers/{key}/refunds')
     def refunds(key: str):
-        return {'refunds': refund_rows(repo.read_tables('Refunds', 'Buyer_Followups'), key)}
+        db = repo.read_tables('Refunds', 'Buyer_Followups')
+        if any(row.get('buyer_id') == key and (row.get('item_id') or row.get('buyer_bill_id'))
+               for row in visible(db['Refunds'])):
+            db.update(repo.read_tables('Items', 'Buyer_Bills', 'Master_Bills'))
+        return {'refunds': refund_rows(db, key), 'workspace_key': workspace_key(repo)}
+
+    @router.put('/buyers/{key}/refunds')
+    def save_refunds(key: str, body: RefundEdits):
+        def save(db):
+            save_refund_lines(db, key, body)
+            return {'refunds': refund_rows(db, key)}
+        return repo.mutate(save)
 
     @router.post('/buyers/{key}/items')
     def items(key: str, body: OrderSelection):

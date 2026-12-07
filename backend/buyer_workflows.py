@@ -99,7 +99,7 @@ def report_hold(db,report):
     item=next((i for i in db['Items'] if i['id']==report.get('item_id')),None)
     return bool(item and followup_hold(db,item) or report.get('master_bill_id') and order_hold(db,report['buyer_id'],report['master_bill_id']))
 
-def save_followup(db,buyer,body):
+def save_followup(db,buyer,body,*,record_id=None):
     ids=list(dict.fromkeys(body['item_ids']))
     for key in ids:
         if get(db,'Items',key)['buyer_id']!=buyer['id']:
@@ -116,7 +116,7 @@ def save_followup(db,buyer,body):
     for q in quantities:
         item=get(db,'Items',q['item_id'])
         if q['item_id'] not in ids or q['quantity']<1 or q['quantity']>item['ordered_quantity']:raise ValueError('Follow-up quantities must belong to selected items and fit the order')
-    row=add(db,'Buyer_Followups',buyer_id=buyer['id'],item_ids=ids,item_quantities=quantities,reference=reference,
+    row=add(db,'Buyer_Followups',**({'id':record_id} if record_id else {}),buyer_id=buyer['id'],item_ids=ids,item_quantities=quantities,reference=reference,
         master_bill_id=matches[0]['id'] if len(matches)==1 else None,whole_order=body['whole_order'],
         tracker_title=body.get('tracker_title','').strip(), description=body['description'].strip(),kind=body['kind'],status='pending',
         amount=body['amount'],notes=body['notes'],created_on=now(),dispatch_status='planned' if body['kind']=='mail_order' else None)
