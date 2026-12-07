@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 
 test('topic evidence stays staged until approval and publishes only staff-safe fields',async({page})=>{
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
  const session=await (await page.request.get('/api/auth/session')).json(),headers={'X-CSRF-Token':session.csrf};
  const body={source:'telegram_topic',source_key:'fixture-topic-2',submission_id:'fixture-album-1',username:'fixture_buyer',kind:'Missing item',description:'PRIVATE buyer evidence and payment amount',report_name:'',association_uncertain:true,evidence:{chat_id:-1006026396650,topic_id:2,message_ids:[3,4],review_reason:'Review hidden forward origin'},image_ids:[]};
  const staged=await (await page.request.post('/api/tracker/intake/stage',{headers,data:body})).json();

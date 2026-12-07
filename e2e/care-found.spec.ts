@@ -1,6 +1,6 @@
 import {test,expect} from '@playwright/test';
 test('found and not-found summaries survive collapse and inline entries stay with the buyer',async({page})=>{
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
  const session=await (await page.request.get('/api/auth/session')).json(),headers={'X-CSRF-Token':session.csrf};
  const first=await (await page.request.post('/api/missing-inbox',{headers,data:{buyer_id:'105',username:'mellowmika',description:'Collapse fixture photocard',quantity:1}})).json();
  await page.request.post('/api/missing-inbox',{headers,data:{buyer_id:'105',username:'mellowmika',description:'Collapse fixture keychain',quantity:1}});

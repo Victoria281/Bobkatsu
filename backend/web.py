@@ -1,7 +1,7 @@
 """Serve only the built public frontend. API misses must remain API errors."""
 from pathlib import Path
 from fastapi import HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 
 
 def install_frontend(app, directory):
@@ -11,6 +11,8 @@ def install_frontend(app, directory):
 
     @app.get('/{path:path}',include_in_schema=False)
     def frontend(path: str):
+        if path == 'admin' or path.startswith('admin/'):
+            return RedirectResponse('/', status_code=307)
         if path=='api' or path.startswith('api/'):
             raise HTTPException(404,'API endpoint not found')
         target=(root/path).resolve()

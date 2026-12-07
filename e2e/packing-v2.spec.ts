@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 
 test('hashtag search, partial packing, sent history, handover and assumption confirmation',async({page,context})=>{
  await context.grantPermissions(['clipboard-read','clipboard-write']);
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
  const session=await (await page.request.get('/api/auth/session')).json(),headers={'X-CSRF-Token':session.csrf};
  const bill=await (await page.request.post('/api/bills',{headers,data:{bill_name:'CF23 fixture batch',hashtags:['#CF23'],aliases:[],notes:'Demo only'}})).json();
@@ -61,7 +61,7 @@ test('hashtag search, partial packing, sent history, handover and assumption con
 });
 
 test('buyer issues relinks evidence and tracks planned CF23 mail order separately from dispatch',async({page})=>{
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
  const session=await (await page.request.get('/api/auth/session')).json(),headers={'X-CSRF-Token':session.csrf};
  const bill=await (await page.request.post('/api/bills',{headers,data:{bill_name:'CF23 issue fixture',hashtags:['#CF23'],aliases:[],notes:''}})).json();
  const item=await (await page.request.post('/api/items',{headers,data:{buyer_id:'104',master_bill_id:bill.id,item_name:'Fixture unsecured charm',variation:'Gold',ordered_quantity:3,unit_price:null,line_total:null}})).json();

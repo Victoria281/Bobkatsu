@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 
 test('historical import and incremental sync run only on explicit action',async({page})=>{
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Telegram Import',exact:true}).click();
@@ -30,7 +30,7 @@ test('historical import and incremental sync run only on explicit action',async(
 });
 
 test('discovery selects chats for review without approval and respects deselection and exclusions',async({page})=>{
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Telegram Import',exact:true}).click();
  await page.getByRole('button',{name:'Discover conversations',exact:true}).click();
  await expect(page.getByText('New buyer · sample',{exact:true})).toBeVisible();

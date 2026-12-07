@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Legacy workflow test fixture</title></head>
+<body><div id="root"></div><script type="module">
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import AdminApp from '/src/AdminApp.tsx';
+createRoot(document.getElementById('root')).render(React.createElement(React.StrictMode, null, React.createElement(AdminApp)));
+</script></body>
+</html>

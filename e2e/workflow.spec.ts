@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 
 test('admin reconciles an item and checks both views',async({page})=>{
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Dashboard'})).toBeVisible();
@@ -42,7 +42,7 @@ test('admin reconciles an item and checks both views',async({page})=>{
 
 test('mobile navigation and protected session',async({page})=>{
  await page.setViewportSize({width:390,height:844});
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Dashboard'})).toBeVisible();
@@ -52,7 +52,7 @@ test('mobile navigation and protected session',async({page})=>{
 });
 
 test('mapping preview and reusable templates work with fixtures',async({page})=>{
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Spreadsheet Sources',exact:true}).click();
@@ -68,7 +68,7 @@ test('mapping preview and reusable templates work with fixtures',async({page})=>
 });
 
 test('packing selection receives whole orders and stays handled after reload',async({page})=>{
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Buyers',exact:true}).click();
@@ -137,7 +137,7 @@ test('packing selection receives whole orders and stays handled after reload',as
 });
 
 test('pasted spreadsheet text previews then imports without duplicate quantities',async({page})=>{
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Buyers',exact:true}).click();
@@ -188,7 +188,7 @@ test('old orders can be collected without extracting or creating items',async({p
   collected=true;
   await route.fulfill({json:{received_quantity:0,packing:{handling_status:'handled'},history_ids:[]}});
  });
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Buyers',exact:true}).click();
@@ -215,7 +215,7 @@ test('old orders can be collected without extracting or creating items',async({p
 
 test('MMU roster opens packing tab, generates a partial message and tracks packed status',async({page})=>{
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  const nav=page.locator('aside nav');
@@ -272,7 +272,7 @@ test('MMU roster opens packing tab, generates a partial message and tracks packe
 
 test('mobile missing-report tab creates a not-imported buyer and reuses it for later reports',async({page})=>{
  await page.setViewportSize({width:390,height:844});
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Open navigation'}).click();await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
  await page.getByRole('tab',{name:'Add missing item',exact:true}).click();
  await page.getByLabel('Username without @',{exact:true}).fill('mobile_claim_buyer');
@@ -312,7 +312,7 @@ test('mobile missing-report tab creates a not-imported buyer and reuses it for l
 });
 
 test('Follow up contains refund requests and missing reports without mail orders',async({page})=>{
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.locator('aside').getByRole('button',{name:'Follow up',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Follow up',exact:true})).toBeVisible();
  await expect(page.getByRole('tab',{name:'Mail orders',exact:true})).toHaveCount(0);
@@ -336,7 +336,7 @@ test('Follow up contains refund requests and missing reports without mail orders
 });
 
 test('temporary buyer reports can be linked to the correct imported buyer',async({page})=>{
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
  // The merge target must have a completed import; seed buyers start unimported.
  const session=await (await page.request.get('/api/auth/session')).json();
@@ -367,7 +367,7 @@ test('collected buyers stay in the directory and new reports update tags and sor
   data.tables.Items.filter((i:any)=>i.buyer_id==='106').forEach((i:any)=>i.allocations={received:i.ordered_quantity});
   await route.fulfill({response,json:data});
  });
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
  await expect(page.getByText('Sarah Lee',{exact:true})).toBeVisible();
  await page.getByRole('tab',{name:'Add missing item',exact:true}).click();
@@ -390,7 +390,7 @@ test('collected buyers stay in the directory and new reports update tags and sor
 
 test('report wizard identifies multiple purchased items by hashtag on mobile',async({page})=>{
  await page.setViewportSize({width:390,height:844});
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.getByRole('button',{name:'Open navigation'}).click();await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
  await page.getByRole('tab',{name:'Add missing item',exact:true}).click();
  await page.getByLabel('Username without @',{exact:true}).fill('qye1dhds');
@@ -428,7 +428,7 @@ test('bulk packing edit draft survives reload and failed save, then saves once a
  await page.route('**/api/buyers/101/record-edits',async route=>{const body=route.request().postDataJSON();if(!body.actions.length){await route.continue();return}saves++;if(rejectFirst){rejectFirst=false;await route.fulfill({status:503,json:{detail:'Temporary save failure. Retry.'}});return}for(const action of body.actions)removed.add(action.id);await route.fulfill({json:{saved_at:new Date().toISOString(),applied:body.actions.length,reviewed:false}})});
  page.on('dialog',dialog=>dialog.accept());
  const openBuyer=async()=>{await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();await expect(page.getByRole('heading',{name:'Buyers',exact:true})).toBeVisible();await page.getByText('Alyssa Tan',{exact:true}).click();await expect(page.getByRole('heading',{name:'Buyer profile',exact:true})).toBeVisible()};
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await openBuyer();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await openBuyer();
  await page.getByRole('button',{name:'Edit messages',exact:true}).click();
  await page.getByRole('textbox',{name:'Search packing messages',exact:true}).fill('Billing notice');
  await page.getByRole('checkbox',{name:'Select shown packing messages',exact:true}).check();
@@ -477,7 +477,7 @@ test('bulk billing selection protects purchases and shows save and refresh progr
   saving = true;
   await route.fulfill({json:{saved_at:new Date().toISOString(),applied:2,reviewed:false}});
  });
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
@@ -517,7 +517,7 @@ test('missing-item photo uploads privately and is attached to the saved report',
   expect(route.request().postDataJSON().public_id).toBe('oshikatsu/test-photo');
   await route.fulfill({json:{id:imageId}});
  });
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();
@@ -537,7 +537,7 @@ test('missing-item photo uploads privately and is attached to the saved report',
 });
 
 test('buyer directory combines an MMU roster with packing references and persisted tags',async({page})=>{
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.locator('aside').getByRole('button',{name:'MMU',exact:true}).click();
@@ -570,7 +570,7 @@ test('buyer directory combines an MMU roster with packing references and persist
 });
 
 test('admin can mark a report for the spreadsheet export',async({page})=>{
- await page.goto('/admin');
+ await page.goto('/e2e/legacy-admin.html');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await page.locator('aside').getByRole('button',{name:'Buyers',exact:true}).click();

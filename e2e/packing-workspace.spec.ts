@@ -39,3 +39,13 @@ test('mobile workspace loads scoped lists and selected items and saves a packing
  expect(requests.some(path=>path.startsWith('/api/media/'))).toBe(false);
  expect(await page.locator('body').evaluate(el=>el.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+
+test('old admin bookmarks open the packing workspace',async({page})=>{
+ await page.goto('/admin');
+ await expect(page).toHaveURL(/\/$/);
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await expect(page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'Buyers'})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toHaveCount(0);
+});

@@ -1,14 +1,9 @@
-import React,{lazy,Suspense} from 'react';
+import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {PackingWorkspace} from './PackingWorkspace';
 
-const AdminApp=lazy(()=>import('./AdminApp'));
-const isAdmin=/^\/admin(?:\/|$)/.test(location.pathname);
+if (/^\/admin(?:\/|$)/.test(location.pathname)) {
+ window.history.replaceState(window.history.state, '', '/');
+}
 
-createRoot(document.getElementById('root')!).render(
- <React.StrictMode>
-  <Suspense fallback={<p role="status">Loading workspace…</p>}>
-   {isAdmin?<AdminApp/>:<PackingWorkspace/>}
-  </Suspense>
- </React.StrictMode>,
-);
+createRoot(document.getElementById('root')!).render(<React.StrictMode><PackingWorkspace/></React.StrictMode>);

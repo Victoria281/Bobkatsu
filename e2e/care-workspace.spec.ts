@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 
 test('buyer care groups photos and reports, saves checked notes, and separates finding from attendance',async({page})=>{
- await page.goto('/admin');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
+ await page.goto('/e2e/legacy-admin.html');await page.getByLabel('Admin password').fill('demo-admin');await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('heading',{name:'Dashboard',exact:true})).toBeVisible();
  const session=await (await page.request.get('/api/auth/session')).json(),headers={'X-CSRF-Token':session.csrf};
  let db=(await (await page.request.get('/api/data')).json()).tables;
  const report=await (await page.request.post('/api/missing-inbox',{headers,data:{buyer_id:'101',username:'qye1dhds',description:'Care fixture blue badge',reference:'#CF23',quantity:1,image_ids:[db.Images[0].id]}})).json();
