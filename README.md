@@ -365,3 +365,7 @@ Open the app root for **Buyers**, **Hashtags**, **Missing items**, and **Refunds
 **Save locally** stores a draft in the current browser. **Save to Google Sheets** commits the item additions and packing work statuses to Bobkatsu's configured repository. In demo mode it writes to the demo repository. These packing work statuses are separate from historical receipt and refund quantities.
 
 Existing Google Drive references are opened on demand. To send the editable packing message to your channel, configure `PACKING_TELEGRAM_BOT_TOKEN` and `PACKING_TELEGRAM_CHAT_ID` on the server and give that bot posting access to the channel. The app asks before sending. It never sends to a buyer automatically.
+
+The Buyers tab includes a dated Saturday MMU queue in Singapore time. Paste one `@username` per line to preserve priority order. Headers are ignored and duplicate buyers are skipped. Unknown handles stay in the queue for review. Start packing from a buyer profile to join the queue. **Not packing** removes the buyer from the active queue while preserving saved records.
+
+To upload item photos, configure `TRACKER_DRIVE_FOLDER_ID` with a private folder where the Google service account can create files. Use a Google Shared Drive folder if the service account cannot own files. The workspace supports JPG and PNG up to 2 MB. Existing Drive links can also be entered manually.

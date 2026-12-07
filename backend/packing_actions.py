@@ -1,0 +1,354 @@
+"""Buyer-first packing, dated rosters and refund actions."""
+import os
+import re
+from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+from io import BytesIO
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from .domain import add, get, now, stable
+
+PackingStage = Literal['not_packing', 'not_started', 'in_progress', 'find_vinny', 'found_items', 'packed']
+USERNAME = re.compile(r'@[A-Za-z0-9_.]{3,64}')
+GOOGLE_SHEET = re.compile(r'https://docs\.google\.com/spreadsheets/d/([A-Za-z0-9_-]+)(?:[/?#].*)?$')
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+
+class Stage(Body):
+    status: PackingStage
+
+
+class RosterText(Body):
+    text: str = Field(min_length=1, max_length=20000)
+
+
+class OrderEdit(Body):
+    hashtag: str = Field(min_length=1, max_length=100)
+    spreadsheet_url: str | None = Field(default=None, max_length=2000)
+    original_hashtag: str | None = Field(default=None, max_length=100)
+
+
+class RefundDraft(Body):
+    item_id: str | None = None
+    name: str = Field(default='', max_length=500)
+    hashtag: str = Field(default='', max_length=100)
+    reason: Literal['cannot_find', 'unsecured', 'other']
+    notes: str = Field(default='', max_length=2000)
+    currency: str = Field(pattern=r'^[A-Za-z]{3}$')
+    amount: Decimal = Field(ge=0, max_digits=14, decimal_places=4)
+    rate: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=8)
+
+
+class RefundState(Body):
+    status: Literal['rejected', 'settled', 'missing_item']
+
+
+def saturday():
+    today = datetime.now(ZoneInfo('Asia/Singapore')).date()
+    return (today + timedelta(days=(5 - today.weekday()) % 7)).isoformat()
+
+
+def roster_key(day):
+    return stable('packing-workspace-saturday', day)
+
+
+def active_rows(db, day):
+    return [row for row in db['MMU_Buyers'] if row.get('batch_id') == roster_key(day) and
+            not row.get('dismissed') and not row.get('packing_queue_removed')]
+
+
+def ensure_batch(db, day):
+    key = roster_key(day)
+    if not any(row['id'] == key for row in db['MMU_Batches']):
+        add(db, 'MMU_Batches', id=key, name=f'{day} MMU', event_date=day, created_on=now())
+
+
+def username(value):
+    return str(value or '').strip().lstrip('@').casefold()
+
+
+def buyer_for_handle(db, handle):
+    matches = [b for b in db['Buyers'] if not b.get('dismissed') and username(handle) in
+               {username(value) for value in [b.get('username'), *(b.get('aliases') or [])]}]
+    return matches[0]['id'] if len(matches) == 1 else None
+
+
+def append_roster(db, day, handles):
+    rows = active_rows(db, day)
+    seen = {username(row['input_name']) for row in rows}
+    buyers = {row.get('buyer_id') for row in rows if row.get('buyer_id')}
+    ensure_batch(db, day)
+    count = 0
+    for handle in handles:
+        buyer_id = buyer_for_handle(db, handle)
+        if username(handle) in seen or buyer_id in buyers:
+            continue
+        add(db, 'MMU_Buyers', batch_id=roster_key(day), input_name=handle, buyer_id=buyer_id,
+            status='ready' if buyer_id else 'unmatched', packing_stage='not_started',
+            selections=[], report_ids=[], unitemized_bill_ids=[], message='')
+        seen.add(username(handle))
+        if buyer_id:
+            buyers.add(buyer_id)
+        count += 1
+    return count
+
+
+def set_stage(db, buyer_id, stage, day):
+    buyer = get(db, 'Buyers', buyer_id)
+    row = next((row for row in db['MMU_Buyers'] if row.get('batch_id') == roster_key(day) and
+                row.get('buyer_id') == buyer_id and not row.get('dismissed')), None)
+    if stage == 'not_packing':
+        if row:
+            row.update(packing_queue_removed=True, revision=row['revision']+1)
+        return {'status': stage, 'date': day}
+    if not row:
+        handle = '@' + str(buyer.get('username') or '').lstrip('@')
+        if not USERNAME.fullmatch(handle):
+            raise ValueError('Add a Telegram username for this buyer before starting packing.')
+        ensure_batch(db, day)
+        row = next((entry for entry in active_rows(db, day) if not entry.get('buyer_id') and
+                    username(entry['input_name']) == username(handle)), None)
+        if row:
+            row.update(buyer_id=buyer_id, status='ready')
+        else:
+            row = add(db, 'MMU_Buyers', batch_id=roster_key(day), input_name=handle, buyer_id=buyer_id,
+                      status='ready', selections=[], report_ids=[], unitemized_bill_ids=[], message='')
+    row.update(packing_stage=stage, packing_queue_removed=False, packing_stage_updated_at=now(), revision=row['revision']+1)
+    return {'status': stage, 'date': day}
+
+
+def hash_value(value):
+    return value.strip().lstrip('#').casefold()
+
+
+def checked_tag(value):
+    if not re.fullmatch(r'#?[A-Za-z0-9_][A-Za-z0-9_-]{0,98}', value.strip()):
+        raise ValueError('Enter a hashtag without spaces.')
+    return '#' + value.strip().lstrip('#')
+
+
+def attach_order(db, buyer_id, hashtag):
+    get(db, 'Buyers', buyer_id)
+    tag = checked_tag(hashtag)
+    matching = [row for row in db['Master_Bills'] if not row.get('dismissed') and
+                any(hash_value(label) == hash_value(tag) for label in row.get('hashtags', []))]
+    if len(matching) > 1:
+        raise ValueError('This hashtag matches several orders. Review the existing order records first.')
+    order = matching[0] if matching else add(db, 'Master_Bills', bill_name=tag, hashtags=[tag], aliases=[],
+                                             source_type='manual', spreadsheet_url='', notes='')
+    buyer = get(db, 'Buyers', buyer_id)
+    if order['id'] in buyer.get('packing_hidden_orders', []):
+        buyer.update(packing_hidden_orders=[key for key in buyer['packing_hidden_orders'] if key != order['id']],
+                     revision=buyer['revision']+1)
+    if not any(row.get('buyer_id') == buyer_id and row.get('master_bill_id') == order['id']
+               and not row.get('dismissed') for row in db['Buyer_Bills']):
+        add(db, 'Buyer_Bills', buyer_id=buyer_id, master_bill_id=order['id'], source_message_id=None,
+            billing_date=now(), review_status='verified')
+    return {'id': order['id']}
+
+
+def hide_order(db, buyer_id, order_id):
+    buyer = get(db, 'Buyers', buyer_id)
+    get(db, 'Master_Bills', order_id)
+    hidden = buyer.get('packing_hidden_orders', [])
+    if order_id not in hidden:
+        buyer.update(packing_hidden_orders=[*hidden, order_id], revision=buyer['revision']+1)
+    return {'hidden': order_id}
+
+
+def edit_order(db, order_id, body):
+    order = get(db, 'Master_Bills', order_id)
+    tag = checked_tag(body.hashtag)
+    tags = order.get('hashtags') or []
+    old = hash_value(body.original_hashtag or (tags[0] if tags else ''))
+    if old and not any(hash_value(value) == old for value in tags):
+        raise ValueError('This hashtag changed. Reload the order before editing.')
+    url = body.spreadsheet_url.strip() if body.spreadsheet_url is not None else None
+    match = GOOGLE_SHEET.fullmatch(url) if url else None
+    if url and not match:
+        raise ValueError('Enter a Google Sheets spreadsheet link.')
+    group = [row for row in db['Master_Bills'] if not row.get('dismissed') and
+             (row['id'] == order_id or old and any(hash_value(label) == old for label in row.get('hashtags', [])))]
+    group_ids = {row['id'] for row in group}
+    if old != hash_value(tag) and any(
+        row['id'] not in group_ids and not row.get('dismissed') and
+        any(hash_value(label) == hash_value(tag) for label in row.get('hashtags', []))
+        for row in db['Master_Bills']
+    ):
+        raise ValueError('That hashtag is already assigned to a different order.')
+    for row in group:
+        previous = row.get('hashtags') or []
+        labels = list(dict.fromkeys(tag if hash_value(value) == old else value for value in previous)) if previous else [tag]
+        if row.get('bill_name') in previous and hash_value(row['bill_name']) == old:
+            row['bill_name'] = tag
+        row.update(hashtags=labels, revision=row['revision']+1)
+        if url is not None:
+            row.update(spreadsheet_url=url, spreadsheet_id=match[1] if match else None)
+    return {'updated': len(group)}
+
+
+def make_refund(db, buyer_id, body):
+    from .buyer_workflows import save_followup
+    buyer = get(db, 'Buyers', buyer_id)
+    item = get(db, 'Items', body.item_id) if body.item_id else None
+    if item and item['buyer_id'] != buyer_id:
+        raise ValueError('Choose an item for this buyer.')
+    name = body.name.strip() or (item['item_name'] if item else '')
+    if not name:
+        raise ValueError('Enter an item name.')
+    currency = body.currency.upper()
+    rate = Decimal(1) if currency == 'SGD' else body.rate
+    if rate is None:
+        raise ValueError('Enter the SGD conversion rate.')
+    amount = (body.amount * rate).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    reference = checked_tag(body.hashtag) if body.hashtag.strip() else ''
+    if not reference and item:
+        order = get(db, 'Master_Bills', item['master_bill_id'])
+        reference = (order.get('hashtags') or [''])[0]
+    row = save_followup(db, buyer, {'description': name, 'kind': 'refund', 'item_ids': [item['id']] if item else [],
+                                   'reference': reference, 'whole_order': False, 'amount': float(amount), 'notes': body.notes})
+    row.update(refund_reason=body.reason, original_amount=str(body.amount), original_currency=currency, sgd_rate=str(rate))
+    return row
+
+
+def transition_refund(db, buyer_id, key, state):
+    from .mmu import create_report
+    row = next((row for row in db['Buyer_Followups'] if row['id'] == key), None)
+    legacy = row is None
+    if legacy:
+        row = get(db, 'Refunds', key)
+    if row.get('buyer_id') != buyer_id or not legacy and row.get('kind') != 'refund':
+        raise ValueError('Refund does not belong to this buyer.')
+    current = row.get('refund_status' if legacy else 'status')
+    if current not in ('pending', 'partial', 'in_progress', 'open'):
+        if row.get('packing_refund_outcome') == state:
+            return row
+        raise ValueError('This refund has already been closed.')
+    if state == 'missing_item':
+        item_ids = [row['item_id']] if legacy and row.get('item_id') else row.get('item_ids', [])
+        item_id = item_ids[0] if len(item_ids) == 1 else None
+        name = get(db, 'Items', item_id)['item_name'] if item_id else ''
+        report = create_report(db, buyer_id, {'item_id': item_id,
+            'description': row.get('description') or name or 'Refund moved to missing items',
+            'reference': row.get('reference') or '', 'quantity': row.get('refund_quantity') or 1, 'priority': 'informed'})
+        row['converted_report_id'] = report['id']
+    if legacy:
+        if state == 'settled':
+            amount = row.get('confirmed_amount')
+            if amount is None:
+                amount = row.get('proposed_amount')
+            if amount is None:
+                raise ValueError('This refund has no amount to confirm.')
+            row.update(refund_status='refunded', confirmed_amount=amount, refunded_at=now())
+        else:
+            row['refund_status'] = 'cancelled'
+    else:
+        row['status'] = 'completed' if state == 'settled' else 'cancelled'
+    row.update(packing_refund_outcome=state, updated_at=now(), revision=row['revision']+1)
+    return row
+
+
+def register_actions(router, repo):
+    @router.get('/mmu')
+    def roster():
+        day = saturday()
+        db = repo.read_tables('MMU_Buyers', 'Buyers')
+        buyers = {row['id']: row for row in db['Buyers'] if not row.get('dismissed')}
+        return {'date': day, 'entries': [{'id': row['id'], 'handle': row['input_name'],
+                'buyer_id': row.get('buyer_id'), 'name': buyers.get(row.get('buyer_id'), {}).get('display_name'),
+                'status': row.get('packing_stage', 'not_started')} for row in active_rows(db, day)]}
+
+    @router.post('/mmu')
+    def add_to_roster(body: RosterText):
+        handles = [line.strip() for line in body.text.splitlines() if USERNAME.fullmatch(line.strip())]
+        if not handles or len(handles) > 500:
+            raise ValueError('Enter 1 to 500 Telegram usernames, one @username per line.')
+        return {'added': repo.mutate(lambda db: append_roster(db, saturday(), handles))}
+
+    @router.put('/buyers/{key}/stage')
+    def stage(key: str, body: Stage):
+        return repo.mutate(lambda db: set_stage(db, key, body.status, saturday()))
+
+    @router.post('/buyers/{key}/orders')
+    def add_order(key: str, body: OrderEdit):
+        return repo.mutate(lambda db: attach_order(db, key, body.hashtag))
+
+    @router.delete('/buyers/{key}/orders/{order}')
+    def remove_order(key: str, order: str):
+        return repo.mutate(lambda db: hide_order(db, key, order))
+
+    @router.patch('/orders/{order}')
+    def update_order(order: str, body: OrderEdit):
+        return repo.mutate(lambda db: edit_order(db, order, body))
+
+    @router.post('/buyers/{key}/refunds')
+    def add_refund(key: str, body: RefundDraft):
+        return repo.mutate(lambda db: make_refund(db, key, body))
+
+    @router.patch('/buyers/{key}/refunds/{refund}')
+    def update_refund(key: str, refund: str, body: RefundState):
+        return repo.mutate(lambda db: transition_refund(db, key, refund, body.status))
+
+    @router.get('/drive-photo/{file_id}')
+    def preview_photo(file_id: str):
+        from fastapi import Response
+        from googleapiclient.errors import HttpError
+        from .tracker_photos import check_drive_file, drive_service, image_mime
+        if repo.demo or not os.getenv('TRACKER_DRIVE_FOLDER_ID', '').strip():
+            raise HTTPException(404, 'Private Drive preview is unavailable.')
+        service = drive_service()
+        try:
+            check_drive_file(service, file_id)
+            data = service.files().get_media(fileId=file_id, supportsAllDrives=True).execute()
+            return Response(data, media_type=image_mime(data), headers={'Cache-Control': 'private, max-age=300'})
+        except (HttpError, ValueError):
+            raise HTTPException(404, 'This image cannot be previewed. Open it in Drive.') from None
+        finally:
+            service.close()
+
+    @router.post('/drive-photo')
+    async def upload_photo(request: Request):
+        from fastapi.concurrency import run_in_threadpool
+        from .tracker_photos import MAX_PHOTO, image_mime
+        chunks = bytearray()
+        async for chunk in request.stream():
+            if len(chunks) + len(chunk) > MAX_PHOTO:
+                raise HTTPException(413, 'Choose a JPG or PNG up to 2 MB.')
+            chunks.extend(chunk)
+        mime = image_mime(chunks)
+        if repo.demo:
+            raise HTTPException(409, 'Drive uploads are available in the live workspace.')
+        return await run_in_threadpool(store_drive_photo, bytes(chunks), mime)
+
+
+def store_drive_photo(data, mime):
+    from googleapiclient.errors import HttpError
+    from googleapiclient.http import MediaIoBaseUpload
+    from .tracker_photos import drive_service
+    folder = os.getenv('TRACKER_DRIVE_FOLDER_ID', '').strip()
+    if not folder:
+        raise HTTPException(503, 'Configure the private Drive folder with TRACKER_DRIVE_FOLDER_ID.')
+    service = drive_service()
+    try:
+        metadata = service.files().get(fileId=folder, supportsAllDrives=True,
+                                       fields='mimeType,capabilities(canAddChildren),permissions(type)').execute()
+        if (metadata.get('mimeType') != 'application/vnd.google-apps.folder' or
+            not metadata.get('capabilities', {}).get('canAddChildren') or
+            any(p.get('type') in ('anyone', 'domain') for p in metadata.get('permissions', []))):
+            raise HTTPException(409, 'The configured Drive folder must be private and writable by the service account.')
+        media = MediaIoBaseUpload(BytesIO(data), mimetype=mime, resumable=False)
+        ext = 'png' if mime == 'image/png' else 'jpg'
+        file = service.files().create(body={'name': f'packing-{stable(now(), len(data))}.{ext}', 'parents': [folder]},
+                                      media_body=media, supportsAllDrives=True, fields='id').execute()
+        return {'url': 'https://drive.google.com/open?id=' + file['id']}
+    except HttpError as exc:
+        raise HTTPException(502, 'Drive upload failed. Check folder write access and available Drive storage.') from exc
+    finally:
+        service.close()

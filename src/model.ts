@@ -45,7 +45,8 @@ export const currency=(n:number|null|undefined)=>n==null?'—':new Intl.NumberFo
 export function date(s:string){if(!s)return 'Not synced'; const d=new Date(s);return Number.isNaN(d.valueOf())?s:d.toLocaleDateString('en-SG',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Singapore'})}
 let csrf='';
 export async function api(path:string,method='GET',body?:unknown):Promise<any>{
- const response=await fetch('/api'+path,{method,credentials:'include',headers:{'Content-Type':'application/json',...(method!=='GET'?{'X-CSRF-Token':csrf}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
+ const raw=body instanceof Blob;
+ const response=await fetch('/api'+path,{method,credentials:'include',headers:{'Content-Type':raw?body.type:'application/json',...(method!=='GET'?{'X-CSRF-Token':csrf}:{})},...(body!==undefined?{body:raw?body:JSON.stringify(body)}:{})});
  const result=await response.json().catch(()=>({}));
  if(!response.ok)throw new Error(typeof result.detail==='string'?result.detail:JSON.stringify(result.detail||'Request failed'));
  if(result.csrf)csrf=result.csrf;

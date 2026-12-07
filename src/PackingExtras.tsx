@@ -1,0 +1,100 @@
+import React,{useEffect,useRef,useState} from 'react';
+import {Clipboard,ExternalLink,Plus,X} from 'lucide-react';
+import {api} from './model';
+
+export const packingStages={
+ not_packing:'Not packing',not_started:'Not started',in_progress:'In progress',
+ find_vinny:'Find Vinny',found_items:'Found items',packed:'Packed',
+};
+export type PackingStage=keyof typeof packingStages;
+export type RefundRow={id:string;description:string;reference:string;status:string;amount?:number;reason?:string;notes?:string;original_amount?:string;original_currency?:string;editable?:boolean};
+const sgd=(amount:number)=>new Intl.NumberFormat('en-SG',{style:'currency',currency:'SGD'}).format(amount);
+const errors=(error:unknown)=>error instanceof Error?error.message:String(error);
+const dateLabel=(value:string)=>new Intl.DateTimeFormat('en-SG',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Singapore'}).format(new Date(value+'T00:00:00+08:00'));
+
+export function WorkspaceModal({title,onClose,children}:{title:string;onClose:()=>void;children:React.ReactNode}){
+ const dialog=useRef<HTMLDialogElement>(null);
+ useEffect(()=>{dialog.current?.showModal()},[]);
+ return <dialog className="pw-modal" ref={dialog} aria-label={title} onCancel={event=>{event.preventDefault();onClose()}}>
+  <div className="pw-section-head"><h2>{title}</h2><button type="button" className="pw-icon" aria-label="Close" onClick={onClose}><X size={18}/></button></div>
+  <div className="pw-modal-body">{children}</div>
+ </dialog>;
+}
+
+type Roster={date:string;entries:{id:string;handle:string;buyer_id:string|null;name:string|null;status:PackingStage}[]};
+export function MmuQueue({onOpen}:{onOpen:(buyer:{id:string;display_name:string;username:string})=>void}){
+ const [data,setData]=useState<Roster|null>(null),[edit,setEdit]=useState(false),[text,setText]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
+ const refresh=async()=>setData(await api('/packing-workspace/mmu'));
+ useEffect(()=>{refresh().catch(error=>setError(errors(error)))},[]);
+ return <section className="pw-card" aria-label="Saturday MMU queue">
+  <div className="pw-section-head"><h2>{data?dateLabel(data.date)+' MMU':'Saturday MMU'}</h2><div className="pw-actions">
+   <button className="pw-button" disabled={!data} onClick={()=>{setError('');setEdit(true)}}><Plus size={16}/> Add usernames</button>
+   <button className="pw-button" disabled={!data?.entries.length} onClick={async()=>{
+    try{await navigator.clipboard.writeText(data!.entries.map(row=>row.handle).join('\n'));setNotice('MMU list copied.')}catch(e){setError(errors(e))}
+   }}><Clipboard size={16}/> Copy list</button>
+  </div></div>
+  {data?.entries.map(row=><button type="button" className="pw-buyer" key={row.id} disabled={!row.buyer_id} onClick={()=>{
+   if(row.buyer_id)onOpen({id:row.buyer_id,display_name:row.name||row.handle,username:row.handle.slice(1)});
+  }}><span className="pw-avatar">{row.handle.slice(1,3).toUpperCase()}</span><span><strong>{row.name||row.handle}</strong><small>{row.name?row.handle+' · ':''}{row.buyer_id?packingStages[row.status]:'Buyer not matched'}</small></span></button>)}
+  {data&&!data.entries.length&&<p className="pw-state">No buyers queued for this MMU.</p>}
+  {notice&&<p className="pw-state" role="status">{notice}</p>}
+  {!edit&&error&&<p className="pw-error" role="alert">{error}</p>}
+  {edit&&<WorkspaceModal title="Add usernames to MMU" onClose={()=>{if(!busy)setEdit(false)}}>
+   <form className="pw-stack" onSubmit={async event=>{
+    event.preventDefault();setError('');setBusy(true);
+    try{const result=await api('/packing-workspace/mmu','POST',{text});await refresh();setNotice(result.added+' added to the MMU.');setEdit(false);setText('')}
+    catch(e){setError(errors(e))}finally{setBusy(false)}
+   }}>
+    <label>Paste usernames<textarea placeholder={'Missing items\n@buyer_one\n@buyer_two'} rows={8} required value={text} onChange={event=>setText(event.target.value)}/></label>
+    <p className="pw-helper">Only lines with an @username are added. The list keeps your order.</p>
+    <button type="submit" className="pw-primary" disabled={busy}>{busy?'Adding…':'Add to MMU'}</button>
+    {error&&<p className="pw-error" role="alert">{error}</p>}
+   </form>
+  </WorkspaceModal>}
+ </section>;
+}
+
+export function DrivePicture({url}:{url:string}){
+ const [broken,setBroken]=useState(false);
+ const parsed=new URL(url);
+ const id=parsed.searchParams.get('id')||parsed.pathname.match(/\/file\/d\/([\w-]+)/)?.[1];
+ return <div className="pw-drive-picture">
+  {id&&!broken&&<img src={'/api/packing-workspace/drive-photo/'+encodeURIComponent(id)} alt="Item photo" loading="lazy" referrerPolicy="no-referrer" onError={()=>setBroken(true)}/>}
+  <a className="pw-link" href={url} target="_blank" rel="noreferrer">Open Drive photo <ExternalLink size={13}/></a>
+ </div>;
+}
+
+export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[];onChanged:()=>Promise<void>}){
+ const [busy,setBusy]=useState(''),[error,setError]=useState('');
+ const open=rows.filter(row=>['pending','in_progress','open','proposed','approved','partial'].includes(row.status));
+ return <div className="pw-refund-items">
+  {!open.length&&<p className="pw-state">No open refunds.</p>}
+  {open.map(row=><article key={row.id}>
+   <strong>{row.description||'Refund'}</strong> <small>{row.reference} · {typeof row.amount==='number'?sgd(row.amount):'Amount pending'}</small>
+   {row.original_currency&&row.original_currency!=='SGD'&&<p>{row.original_amount} {row.original_currency}</p>}
+   {row.reason&&<p>{({cannot_find:'Cannot find',unsecured:'Unsecured',other:'Other'} as Record<string,string>)[row.reason]||row.reason}</p>}
+   {row.notes&&<p>{row.notes}</p>}
+   {row.editable&&<div className="pw-actions">{Object.entries({settled:'Settled',missing_item:'Move to missing items',rejected:'Reject'}).map(([status,label])=>
+    <button key={status} className="pw-button" disabled={!!busy} onClick={async()=>{
+     setBusy(row.id);setError('');
+     try{await api('/packing-workspace/buyers/'+encodeURIComponent(buyerId)+'/refunds/'+encodeURIComponent(row.id),'PATCH',{status});await onChanged()}
+     catch(e){setError(errors(e))}finally{setBusy('')}
+    }}>{busy===row.id?'Saving…':label}</button>)}</div>}
+  </article>)}
+  {error&&<p className="pw-error" role="alert">{error}</p>}
+ </div>;
+}
+
+export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:{id:string;display_name:string;username:string;count?:number;refund_total?:number};onOpen:()=>void;onChanged:()=>void}){
+ const [rows,setRows]=useState<RefundRow[]|null>(null),[error,setError]=useState('');
+ const refresh=async()=>{
+  try{setRows((await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+'/refunds')).refunds)}
+  catch(e){setError(errors(e))}
+ };
+ return <details className="pw-refund-row" onToggle={event=>{if(event.currentTarget.open&&!rows)void refresh()}}>
+  <summary><strong>{buyer.display_name||buyer.username}</strong><span>{buyer.count||0} items · {sgd(buyer.refund_total||0)}</span></summary>
+  {rows?<Refunds buyerId={buyer.id} rows={rows} onChanged={async()=>{await refresh();onChanged()}}/>:
+   <p className={error?'pw-error':'pw-state'} role={error?'alert':'status'}>{error||'Loading refunds…'}</p>}
+  <button className="pw-back pw-refund-link" onClick={onOpen}>Open buyer</button>
+ </details>;
+}

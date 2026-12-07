@@ -1,18 +1,19 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {ArrowLeft,ArrowRight,Check,ChevronRight,Clipboard,ExternalLink,Flower2,Hash,LogOut,Plus,Search,Send,Users} from 'lucide-react';
+import {ArrowLeft,ArrowRight,Check,ChevronRight,Clipboard,ExternalLink,Flower2,Hash,LogOut,Plus,Search,Send,Users,X} from 'lucide-react';
 import {api} from './model';
 import './packing-workspace.css';
+import {DrivePicture,MmuQueue,RefundBuyerRow,Refunds,WorkspaceModal,packingStages,type PackingStage,type RefundRow} from './PackingExtras';
 
 const statuses={
  packed:'Packed',unable_to_find:'Unable to find',pending:'Pending',not_secured:'Not secured',
 };
 type Status=keyof typeof statuses;
-type Buyer={id:string;display_name:string;username:string;count?:number};
+type Buyer={id:string;display_name:string;username:string;count?:number;refund_total?:number;follow_up?:boolean};
 type Tab='buyers'|'hashtags'|'missing'|'refunds';
 const tabs:Record<Tab,string>={buyers:'Buyers',hashtags:'Hashtags',missing:'Missing items',refunds:'Refunds'};
 type Order={id:string;name:string;hashtags:string[];done:boolean;spreadsheet_url:string};
 type Item={id:string;name:string;order_id:string;quantity:number;variation:string;pack_quantity:number;revision:number;status:Status;drive_url:string};
-type Addition={id:string;name:string;order_id:string;quantity:number;status:Status};
+type Addition={id:string;name:string;order_id:string;quantity:number;status:Status;drive_url?:string};
 type Change={id:string;revision:number;status:Status};
 type Draft={changes:Change[];additions:Addition[];message:string};
 type Report={id:string;reference:string;description:string;status:string;drive_url:string};
@@ -24,6 +25,7 @@ const sheetUrl=(url:string)=>/^https:\/\/(?:docs|drive)\.google\.com\//i.test(ur
 export function PackingWorkspace(){
  const [auth,setAuth]=useState<boolean|null>(null),[password,setPassword]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [search,setSearch]=useState(''),[offset,setOffset]=useState(0),[buyers,setBuyers]=useState<Buyer[]>([]),[total,setTotal]=useState(0),[workspace,setWorkspace]=useState(''),[loading,setLoading]=useState(false);
+ const [refreshCount,setRefreshCount]=useState(0);
  const [buyer,setBuyer]=useState<Buyer|null>(null),[tab,setTab]=useState<Tab>('buyers'),[hashtag,setHashtag]=useState('');
  const [hashtags,setHashtags]=useState<{id:string;name:string}[]>([]);
  const showingTags=tab==='hashtags'&&!hashtag;
@@ -46,7 +48,7 @@ export function PackingWorkspace(){
     .finally(()=>{if(active)setLoading(false)});
   },search?180:0);
   return()=>{active=false;window.clearTimeout(timer)};
- },[auth,buyer,search,offset,tab,hashtag,showingTags]);
+ },[auth,buyer,search,offset,tab,hashtag,showingTags,refreshCount]);
  return <div className="pw-shell">
   <header className="pw-header"><div className="pw-header-inner">
    <button className="pw-brand" onClick={()=>pickTab('buyers')}><span><Flower2 size={19}/></span> Oshikatsu World</button>
@@ -65,6 +67,7 @@ export function PackingWorkspace(){
      <button className="pw-primary" disabled={busy}>{busy?'Signing in…':'Sign in'}</button></form></section>
     :buyer?<BuyerOrders key={buyer.id} buyer={buyer} workspace={workspace} initialQuery={hashtag} showRefunds={tab==='refunds'} returnLabel={hashtag||tabs[tab]} onBack={()=>setBuyer(null)}/>
     :<>
+     {tab==='buyers'&&!hashtag&&<MmuQueue onOpen={setBuyer}/>}
      {hashtag&&<button className="pw-back" onClick={()=>pickTab('hashtags')}><ArrowLeft size={17}/> Hashtags</button>}
      <section className="pw-card pw-directory" aria-label={hashtag?'Buyers under '+hashtag:tabs[tab]}>
       {hashtag&&<div className="pw-section-head"><h2>{hashtag}</h2></div>}
@@ -75,9 +78,10 @@ export function PackingWorkspace(){
       <div aria-busy={loading}>{showingTags?hashtags.map(tag=><button key={tag.id} className="pw-buyer" disabled={loading} onClick={()=>{
        setHashtag(tag.name);setSearch('');setOffset(0);setBuyers([]);setLoading(true);
       }}><span className="pw-avatar"><Hash size={18}/></span><strong>{tag.name}</strong><ChevronRight size={19}/></button>)
+      :tab==='refunds'?buyers.map(entry=><RefundBuyerRow key={entry.id} buyer={entry} onOpen={()=>setBuyer(entry)} onChanged={()=>setRefreshCount(value=>value+1)}/>)
       :buyers.map(entry=><button key={entry.id} className="pw-buyer" disabled={loading} onClick={()=>setBuyer(entry)}>
        <span className="pw-avatar">{(entry.display_name||entry.username||'?').split(/\s+/).slice(0,2).map(part=>part[0]).join('').toUpperCase()}</span>
-       <span><strong>{entry.display_name||entry.username||'Unnamed buyer'}</strong>{entry.username&&<small>@{entry.username}</small>}{!!entry.count&&<small>{entry.count} open {tab==='refunds'?'refunds':'reports'}</small>}</span>
+       <span><strong>{entry.display_name||entry.username||'Unnamed buyer'}</strong>{entry.username&&<small>@{entry.username}</small>}{!!entry.count&&<small>{entry.count} open reports</small>}{entry.follow_up&&<small>Follow up</small>}</span>
        <ChevronRight size={19}/>
       </button>)}</div>
       {total>60&&<div className="pw-pagination"><button className="pw-button" disabled={!offset||loading} onClick={()=>setOffset(offset-60)}>Previous</button>
@@ -95,15 +99,27 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
  const [draft,setDraft]=useState<Draft>(()=>{
   try{const data=JSON.parse(localStorage.getItem(key)||'null');return Array.isArray(data?.changes)&&Array.isArray(data?.additions)?data:emptyDraft()}catch{return emptyDraft()}
  });
- const [orders,setOrders]=useState<Order[]>([]),[reports,setReports]=useState<Report[]>([]),[refunds,setRefunds]=useState<Report[]>([]),[items,setItems]=useState<Item[]>([]);
+ const [orders,setOrders]=useState<Order[]>([]),[reports,setReports]=useState<Report[]>([]),[refunds,setRefunds]=useState<RefundRow[]>([]),[items,setItems]=useState<Item[]>([]);
  const [query,setQuery]=useState(initialQuery),[selected,setSelected]=useState<string[]>([]),[loaded,setLoaded]=useState<string[]>([]);
  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const [adding,setAdding]=useState(''),[itemName,setItemName]=useState(''),[qty,setQty]=useState(1);
+ const [adding,setAdding]=useState(''),[itemName,setItemName]=useState(''),[qty,setQty]=useState(1),[driveLink,setDriveLink]=useState('');
  const [telegram,setTelegram]=useState(false),[sent,setSent]=useState(false),[composerOpen,setComposerOpen]=useState(!!draft.message);
  const work=useRef(false);
- const summary=async()=>{const value=await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+(showRefunds?'?refunds=true':''));setOrders(value.orders);setReports(value.reports);setRefunds(value.refunds||[])};
+ const [stage,setStage]=useState<PackingStage>('not_packing'),[mmuDate,setMmuDate]=useState(''),[followUp,setFollowUp]=useState(!!buyer.follow_up);
+ const [modal,setModal]=useState<'hashtag'|'refund'|null>(null),[editing,setEditing]=useState<Order|null>(null);
+ const [tag,setTag]=useState(''),[sheet,setSheet]=useState(''),[modalError,setModalError]=useState('');
+ const [refundItem,setRefundItem]=useState(''),[refundName,setRefundName]=useState(''),[refundReason,setRefundReason]=useState('cannot_find');
+ const [refundNotes,setRefundNotes]=useState(''),[refundCurrency,setRefundCurrency]=useState('SGD'),[refundAmount,setRefundAmount]=useState(''),[refundRate,setRefundRate]=useState('');
+ const [refundOrder,setRefundOrder]=useState(''),[refundOptions,setRefundOptions]=useState<Item[]>([]);
+ const polling=useRef<number|null>(null), mounted=useRef(false), refundRequest=useRef(0);
+ const endpoint='/packing-workspace/buyers/'+encodeURIComponent(buyer.id);
+ const loadRefunds=async()=>setRefunds((await api(endpoint+'/refunds')).refunds);
+
+ const summary=async()=>{const value=await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+(showRefunds?'?refunds=true':''));setOrders(value.orders);setReports(value.reports);setRefunds(value.refunds||[]);setStage(value.stage);setMmuDate(value.mmu_date);setFollowUp(!!value.buyer.follow_up)};
  useEffect(()=>{
+  mounted.current=true;
   summary().catch(reason=>setError(errorText(reason))).finally(()=>setLoading(false));
+  return()=>{mounted.current=false;if(polling.current!==null)window.clearTimeout(polling.current)};
  },[]);
  useEffect(()=>{
   if(!composerOpen)return;
@@ -155,15 +171,90 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
   const message=[buyer.username?'@'+buyer.username.replace(/^@/,''):'', 'Hello! This is a notification from Oshikatsu World. We’ve packed the following items for you:', '', ...lines].filter((line,index)=>line||index===2).join('\n');
   setDraft(previous=>({...previous,message}));setSent(false);setComposerOpen(true);
  });
- const orderChoice=(order:Order)=><label key={order.id} className={'pw-order-choice'+(selected.includes(order.id)?' selected':'')}>
+ const syncBilling=()=>run('Starting billing sync…',async()=>{
+  const job=await api('/sync/buyers/'+encodeURIComponent(buyer.id),'POST');
+  if(!mounted.current)return;
+  setNotice('Billing sync started. Orders refresh when it finishes.');
+  const check=async()=>{
+   try{
+    const result=await api('/imports/'+encodeURIComponent(job.id));
+    if(!mounted.current)return;
+    if(['running','pending'].includes(result.job_status)){polling.current=window.setTimeout(check,2500);return}
+    polling.current=null;
+    await summary();
+    const failed=['failed','cancelled','interrupted','paused','completed_with_errors'].includes(result.job_status);
+    setNotice(failed?'Billing sync ended with '+result.job_status.replaceAll('_',' ')+'.':'Billing sync finished. Orders refreshed.');
+   }catch(reason){polling.current=null;setError(errorText(reason))}
+  };
+  polling.current=window.setTimeout(check,1500);
+ });
+ const changeStage=(value:PackingStage)=>run('Updating packing status…',async()=>{
+  const result=await api(endpoint+'/stage','PUT',{status:value});setStage(result.status);setMmuDate(result.date);
+ });
+ const openOrder=(order:Order|null)=>{
+  setEditing(order);setTag(order?.hashtags[0]||'');setSheet(order?.spreadsheet_url||'');setModalError('');setModal('hashtag');
+ };
+ const saveModal=async(event:React.FormEvent)=>{
+  event.preventDefault();setModalError('');
+  if(work.current)return;
+  work.current=true;setBusy('Saving…');
+  try{
+   if(modal==='hashtag'){
+    if(editing)await api('/packing-workspace/orders/'+encodeURIComponent(editing.id),'PATCH',{hashtag:tag,original_hashtag:editing.hashtags[0]||null,spreadsheet_url:sheet});
+    else await api(endpoint+'/orders','POST',{hashtag:tag});
+    await summary();
+   }else{
+    const order=orders.find(row=>row.id===refundOrder);
+    await api(endpoint+'/refunds','POST',{item_id:refundItem||null,name:refundName,hashtag:order?.hashtags[0]||'',
+     reason:refundReason,notes:refundNotes,amount:refundAmount,currency:refundCurrency,rate:refundCurrency.toUpperCase()==='SGD'?null:refundRate});
+    await loadRefunds();
+   }
+   setModal(null);setNotice(modal==='refund'?'Refund tracking added.':'Hashtag saved.');
+  }catch(reason){setModalError(errorText(reason))}finally{work.current=false;setBusy('')}
+ };
+ const openRefund=()=>{
+  setRefundName('');setRefundOrder('');setRefundItem('');setRefundOptions([]);setRefundReason('cannot_find');
+  setRefundNotes('');setRefundAmount('');setRefundCurrency('SGD');setRefundRate('');setModalError('');setModal('refund');
+ };
+ const chooseRefundOrder=async(id:string)=>{
+  setRefundOrder(id);setRefundItem('');setRefundOptions([]);setModalError('');
+  const request=++refundRequest.current;
+  if(id)try{const result=await api(endpoint+'/items','POST',{order_ids:[id]});if(request===refundRequest.current)setRefundOptions(result.items)}catch(reason){if(request===refundRequest.current)setModalError(errorText(reason))}
+ };
+ const uploadDrive=async(file?:File)=>{
+  if(!file)return;
+  if(file.size>2*1024*1024||!['image/jpeg','image/png'].includes(file.type)){setError('Choose a JPG or PNG up to 2 MB.');return}
+  await run('Uploading to Drive…',async()=>{const result=await api('/packing-workspace/drive-photo','POST',file);setDriveLink(result.url);setNotice('Photo uploaded. Add the item to your draft.')});
+ };
+ const orderChoice=(order:Order)=><div key={order.id} className="pw-order-control"><label className={'pw-order-choice'+(selected.includes(order.id)?' selected':'')}>
   <input type="checkbox" checked={selected.includes(order.id)} disabled={!!busy} onChange={()=>toggle(order.id)}/>
   <span><strong>{order.hashtags.join(' · ')||order.name}</strong>{order.hashtags.length>0&&<small>{order.name}</small>}</span>
- </label>;
+ </label><button type="button" className="pw-icon pw-order-remove" aria-label={'Remove '+(order.hashtags[0]||order.name)} disabled={!!busy} onClick={()=>{
+  if(!window.confirm('Remove this hashtag from this buyer’s packing view? The order history stays saved.'))return;
+  void run('Removing hashtag…',async()=>{
+   await api(endpoint+'/orders/'+encodeURIComponent(order.id),'DELETE');
+   setSelected(previous=>previous.filter(id=>id!==order.id));setLoaded(previous=>previous.filter(id=>id!==order.id));
+   await summary();
+  });
+ }}><X size={15}/></button></div>;
  return <>
   <button className="pw-back" onClick={onBack}><ArrowLeft size={17}/> {returnLabel}</button>
   <div className="pw-page-heading"><h1>{buyer.display_name||buyer.username||'Buyer'}</h1>{buyer.username&&<p>@{buyer.username}</p>}</div>
+  <section className="pw-card pw-buyer-actions">
+   <div className="pw-actions">
+    {stage==='not_packing'?<button className="pw-primary" disabled={!!busy||loading} onClick={()=>changeStage('not_started')}>Start packing</button>:<label>Packing status<select aria-label="Packing status" value={stage} disabled={!!busy} onChange={event=>changeStage(event.target.value as PackingStage)}>
+     {Object.entries(packingStages).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+    </select></label>}
+    {stage!=='not_packing'&&mmuDate&&<span className="pw-helper">{mmuDate} MMU</span>}
+    <button className="pw-button" disabled={!!busy||polling.current!==null} onClick={syncBilling}>Sync new Telegram bills</button>
+    <button className="pw-button" disabled={!!busy} onClick={openRefund}>Start refund tracking</button>
+    <button className="pw-button" aria-pressed={followUp} disabled={!!busy} onClick={()=>run('Updating follow-up…',async()=>{
+     await api('/buyers/'+encodeURIComponent(buyer.id)+'/tags','PATCH',{tag:'Follow up',enabled:!followUp});setFollowUp(!followUp);
+    })}>{followUp?'Remove follow-up tag':'Tag for follow-up'}</button>
+   </div>
+  </section>
   <section className="pw-card pw-order-section">
-   <div className="pw-section-head"><h2>Orders</h2><label className="pw-search"><Hash size={18}/><input aria-label="Search buyer hashtags" placeholder="Find a hashtag or order" value={query} onChange={event=>setQuery(event.target.value)}/></label></div>
+   <div className="pw-section-head"><h2>Orders</h2><label className="pw-search"><Hash size={18}/><input aria-label="Search buyer hashtags" placeholder="Find a hashtag or order" value={query} onChange={event=>setQuery(event.target.value)}/></label><button className="pw-button" disabled={!!busy} onClick={()=>openOrder(null)}><Plus size={15}/> Add hashtag</button></div>
    {loading?<p className="pw-state" role="status">Loading orders…</p>:<>
     <details className="pw-done"><summary>Done <span>{done.length}</span></summary>
      {done.length?<div className="pw-order-grid">{done.map(orderChoice)}</div>:<p className="pw-state">No done orders match.</p>}
@@ -178,22 +269,21 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
    <summary>Missing item reports <span>{reports.length}</span></summary>
    {reports.length?reports.map(report=><article key={report.id}><strong>{report.reference||'Missing item'}</strong> <small>{report.status}</small><p>{report.description}</p>{report.drive_url&&<a className="pw-link" href={report.drive_url} target="_blank" rel="noreferrer">Open Drive photo <ExternalLink size={13}/></a>}</article>):<p className="pw-state">No missing item reports.</p>}
   </details>
-  {showRefunds&&<details className="pw-card pw-reports" open>
-   <summary>Refunds <span>{refunds.length}</span></summary>
-   {refunds.map(refund=><article key={refund.id}><strong>{refund.reference}</strong> <small>{refund.status}</small><p>{refund.description}</p></article>)}
+  {(showRefunds||refunds.length>0)&&<details className="pw-card pw-reports" open>
+   <summary>Refund follow-up</summary><Refunds buyerId={buyer.id} rows={refunds} onChanged={loadRefunds}/>
   </details>}
   {loadedOrders.map(order=><section className="pw-card pw-loaded" key={order.id}>
    <div className="pw-section-head"><div><h2>{order.hashtags.join(' · ')||order.name}</h2>{order.hashtags.length>0&&<p>{order.name}</p>}</div>
-    {sheetUrl(order.spreadsheet_url)&&<a className="pw-button" href={order.spreadsheet_url} target="_blank" rel="noreferrer">Open spreadsheet <ExternalLink size={15}/></a>}</div>
+    <div className="pw-actions">{sheetUrl(order.spreadsheet_url)&&<a className="pw-button" href={order.spreadsheet_url} target="_blank" rel="noreferrer">Open spreadsheet <ExternalLink size={15}/></a>}<button className="pw-button" disabled={!!busy} onClick={()=>openOrder(order)}>Edit hashtag &amp; link</button></div></div>
    {items.filter(item=>item.order_id===order.id).map(item=><div className="pw-item" key={item.id}>
     <div><strong>{item.name}</strong><small>{[item.variation,'× '+item.quantity].filter(Boolean).join(' · ')}</small>
-     {item.drive_url&&<a className="pw-link" href={item.drive_url} target="_blank" rel="noreferrer">Drive photo <ExternalLink size={13}/></a>}</div>
+     {item.drive_url&&<DrivePicture url={item.drive_url}/>}</div>
     <select aria-label={'Packing status for '+item.name} value={status(item)} disabled={!!busy} onChange={event=>updateStatus(item,event.target.value as Status)}>
      {Object.entries(statuses).map(([value,label])=><option key={value} value={value}>{label}</option>)}
     </select>
    </div>)}
    {draft.additions.filter(item=>item.order_id===order.id).map(item=><div className="pw-item" key={item.id}>
-    <div><strong>{item.name}</strong><small>× {item.quantity} · Draft item</small></div>
+    <div><strong>{item.name}</strong><small>× {item.quantity} · Draft item</small>{item.drive_url&&<DrivePicture url={item.drive_url}/>}</div>
     <select aria-label={'Packing status for '+item.name} disabled={!!busy} value={item.status} onChange={event=>{
      const value=event.target.value as Status;
      setDraft(previous=>({...previous,additions:previous.additions.map(row=>row.id===item.id?{...row,status:value}:row)}));
@@ -202,11 +292,14 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
    </div>)}
    {adding===order.id?<form className="pw-item-form" onSubmit={event=>{
     event.preventDefault();if(!itemName.trim()||!Number.isInteger(qty)||qty<1)return;
-    setDraft(previous=>({...previous,additions:[...previous.additions,{id:crypto.randomUUID(),order_id:order.id,name:itemName.trim(),quantity:qty,status:'pending'}]}));setAdding('');setItemName('');setQty(1);
+    if(driveLink.trim()&&!sheetUrl(driveLink.trim())){setError('Enter a Google Drive photo link.');return}
+    setDraft(previous=>({...previous,additions:[...previous.additions,{id:crypto.randomUUID(),order_id:order.id,name:itemName.trim(),quantity:qty,status:'pending',drive_url:driveLink.trim()}]}));setAdding('');setItemName('');setQty(1);setDriveLink('');
    }}><label>Item name<input value={itemName} maxLength={500} onChange={event=>setItemName(event.target.value)} required/></label>
     <label>Quantity<input type="number" min="1" max="10000" value={qty} onChange={event=>setQty(Number(event.target.value))} required/></label>
+    <label>Google Drive photo link<input type="url" value={driveLink} onChange={event=>setDriveLink(event.target.value)} placeholder="Optional"/></label>
+    <label className="pw-photo-drop" onDragOver={event=>event.preventDefault()} onDrop={event=>{event.preventDefault();void uploadDrive(event.dataTransfer.files[0])}}>Choose or drop a photo<input type="file" accept="image/jpeg,image/png" disabled={!!busy} onChange={event=>void uploadDrive(event.target.files?.[0])}/></label>
     <button className="pw-primary" disabled={!!busy}>Add to draft</button><button type="button" className="pw-button" onClick={()=>setAdding('')}>Cancel</button></form>
-   :<button className="pw-button pw-add" disabled={!!busy} onClick={()=>{setAdding(order.id);setItemName('');setQty(1)}}><Plus size={17}/> Add items</button>}
+   :<button className="pw-button pw-add" disabled={!!busy} onClick={()=>{setAdding(order.id);setItemName('');setQty(1);setDriveLink('')}}><Plus size={17}/> Add items</button>}
   </section>)}
   {(loaded.length>0||draft.changes.length>0||draft.additions.length>0||!!draft.message)&&<section className="pw-card pw-save">
    <div className="pw-actions"><button className="pw-button" disabled={!!busy} onClick={saveLocally}>Save locally</button>
@@ -222,6 +315,25 @@ function BuyerOrders({buyer,workspace,initialQuery,showRefunds,returnLabel,onBac
     }}><Send size={16}/> {sent?'Sent':'Send to Telegram channel'}</button></div>
    {!telegram&&<p className="pw-helper">Configure the Telegram channel to send from Bobkatsu. You can copy the message now.</p>}
   </section>}
+  {modal&&<WorkspaceModal title={modal==='refund'?'Start refund tracking':editing?'Edit hashtag and spreadsheet':'Add hashtag'} onClose={()=>{if(!busy)setModal(null)}}>
+   <form className="pw-stack" onSubmit={saveModal}>
+    {modal==='hashtag'?<>
+     <label>Hashtag<input value={tag} onChange={event=>setTag(event.target.value)} placeholder="#CF23" required/></label>
+     {editing&&<><label>Spreadsheet link<input type="url" value={sheet} onChange={event=>setSheet(event.target.value)} placeholder="https://docs.google.com/spreadsheets/…"/></label><p className="pw-helper">This updates the hashtag and link for every buyer with this hashtag.</p></>}
+    </>:<>
+     <label>Hashtag or order<select value={refundOrder} onChange={event=>void chooseRefundOrder(event.target.value)}><option value="">No linked order</option>{orders.map(order=><option key={order.id} value={order.id}>{order.hashtags.join(', ')||order.name}</option>)}</select></label>
+     {!!refundOptions.length&&<label>Purchased item<select value={refundItem} onChange={event=>setRefundItem(event.target.value)}><option value="">Enter my own item</option>{refundOptions.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+     {!refundItem&&<label>Item name<input value={refundName} onChange={event=>setRefundName(event.target.value)} required/></label>}
+     <label>Reason<select value={refundReason} onChange={event=>setRefundReason(event.target.value)}><option value="cannot_find">Cannot find</option><option value="unsecured">Unsecured</option><option value="other">Other</option></select></label>
+     <label>Notes<textarea value={refundNotes} onChange={event=>setRefundNotes(event.target.value)} rows={2}/></label>
+     <div className="pw-actions"><label>Currency<input value={refundCurrency} onChange={event=>setRefundCurrency(event.target.value.toUpperCase())} pattern="[A-Za-z]{3}" maxLength={3} required/></label>
+     <label>Cost<input type="number" min="0" step="0.0001" value={refundAmount} onChange={event=>setRefundAmount(event.target.value)} required/></label></div>
+     {refundCurrency.toUpperCase()!=='SGD'&&<label>SGD per 1 {refundCurrency||'unit'}<input type="number" min="0.00000001" step="0.00000001" value={refundRate} onChange={event=>setRefundRate(event.target.value)} required/></label>}
+    </>}
+    <button className="pw-primary" disabled={!!busy}>{busy||'Save'}</button>
+    {modalError&&<p className="pw-error" role="alert">{modalError}</p>}
+   </form>
+  </WorkspaceModal>}
   {(busy||notice)&&<div className="pw-notice" role="status">{!busy&&<Check size={16}/>} {busy||notice}</div>}
   {error&&<p className="pw-error" role="alert">{error}</p>}
  </>;

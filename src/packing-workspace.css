@@ -80,3 +80,25 @@ body{margin:0;background:#171212}
 .pw-tabs button{border:1px solid #513a37;background:#211919;border-radius:13px;padding:10px 18px;color:#e5d4d1;font-weight:630!important}
 .pw-tabs button.active{background:#982f25;border-color:#982f25;color:#fff}
 @media(max-width:600px){.pw-tabs{gap:7px;margin-bottom:4px}.pw-tabs button{padding:9px 11px;font-size:13px}}
+.pw-buyer-actions{padding:14px 20px}
+.pw-buyer-actions label,.pw-stack label{display:grid;gap:4px;font-weight:650}
+.pw-order-control{display:flex;align-items:stretch;gap:4px;min-width:0}
+.pw-order-control .pw-order-choice{flex:1;min-width:0}
+.pw-order-remove{width:30px;flex-shrink:0}
+.pw-modal{width:min(500px,calc(100% - 26px));max-height:90dvh;padding:0;border:1px solid #513a37;border-radius:16px;background:#211919;color:#f5ecea}
+.pw-modal::backdrop{background:#000a}
+.pw-modal-body{padding:16px 20px}
+.pw-stack{display:grid;gap:12px}
+.pw-stack label,.pw-stack input,.pw-stack select,.pw-stack textarea{min-width:0}
+.pw-stack>.pw-primary{justify-self:start}
+.pw-stack .pw-actions label{flex:1 1 100px}
+.pw-photo-drop{border:1px dashed #b55549;border-radius:9px;padding:8px}
+.pw-drive-picture{display:grid;justify-items:start;gap:5px;margin-top:7px}
+.pw-drive-picture img{width:120px;height:90px;object-fit:contain;border-radius:8px;background:#171212}
+.pw-refund-row{border-top:1px solid #352725}
+.pw-refund-row summary{display:list-item;padding:12px 18px;cursor:pointer}
+.pw-refund-row summary span{float:right;color:#beaaa6}
+.pw-refund-items article{padding:10px 18px;border-top:1px solid #352725;overflow-wrap:anywhere}
+.pw-refund-items small{color:#beaaa6}
+.pw-refund-items .pw-actions{margin-top:8px}
+.pw-refund-link{margin:8px 18px}
