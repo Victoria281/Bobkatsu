@@ -165,7 +165,7 @@ def sync_export(repo, spreadsheet_id, *, service_factory=None):
             return {table:[{key:value for key,value in row.items() if key in fields} for row in current[table]
                            if table!='Import_Logs' or row.get('job_type')=='buyer_tracker_submission']
                     for table in ('Buyers','Discrepancies','Buyer_Followups','Import_Logs')}
-        db = repo.read(projection) if hasattr(repo,'read') else projection(repo.snapshot())
+        db = repo.read_tables('Buyers', 'Import_Logs', *TABLES.values()) if hasattr(repo, 'read_tables') else projection(repo.snapshot())
         entries = tracker_entries(db)
         rows = export_rows(entries)
         sheets = service.get(spreadsheetId=spreadsheet_id, fields='sheets(properties,protectedRanges)').execute().get('sheets', [])

@@ -47,6 +47,7 @@ class Repository:
         self.tracker_dirty = threading.Event()
         self.cache = None
         self.cached_at = 0
+        self.table_cache = {}
         self.sheet_id = os.getenv('GOOGLE_SHEET_ID')
         self._service = None
         self.last_remote_write = 0
@@ -92,10 +93,13 @@ class Repository:
     def _read(self):
         if self.demo:
             return {**empty(), **json.loads((self.directory / 'demo.json').read_text(encoding='utf-8'))}
-        db = empty()
+        return self._read_remote_tables(TABLES)
+
+    def _read_remote_tables(self, tables):
+        db = {table: [] for table in tables}
         meta=retry(lambda:self.service.get(spreadsheetId=self.sheet_id,fields='sheets.properties').execute())
         limits={s['properties']['title']:s['properties']['gridProperties']['rowCount'] for s in meta['sheets']}
-        pending=[(table,2) for table in TABLES if limits.get(table,0)>=2]
+        pending=[(table,2) for table in tables if limits.get(table,0)>=2]
         while pending:
             batch,pending=pending[:8],pending[8:]
             ranges=[f"'{table}'!A{start}:C{min(start+499,limits[table])}" for table,start in batch]
@@ -185,6 +189,24 @@ class Repository:
                 self.cache,self.cached_at=self._read(),time.monotonic()
             return operation(self.cache)
 
+    def read_tables(self, *tables):
+        active = getattr(self.active, 'db', None)
+        if active is not None:
+            return copy.deepcopy({table: active[table] for table in tables})
+        with self.lock, portalocker.Lock(str(self.directory / 'writer.lock'), timeout=60):
+            self._recover()
+            current = time.monotonic()
+            if self.cache is not None and current - self.cached_at < 30:
+                return copy.deepcopy({table: self.cache[table] for table in tables})
+            if self.demo:
+                db = self._read()
+                return {table: db[table] for table in tables}
+            missing = [table for table in tables
+                       if table not in self.table_cache or current - self.table_cache[table][0] >= 30]
+            if missing:
+                self.table_cache.update({table: (current, rows) for table, rows in self._read_remote_tables(missing).items()})
+            return copy.deepcopy({table: self.table_cache[table][1] for table in tables})
+
     def mutate(self, operation):
         active = getattr(self.active, 'db', None)
         if active is not None:
@@ -196,6 +218,7 @@ class Repository:
                 db=copy.deepcopy(self.cache)
             else:db=self._read()
             if self.remote_operations:
+                self.table_cache.clear()
                 return self._remote_mutate(db, operation)
             result = operation(db)
             with self.connection() as conn:
@@ -268,7 +291,7 @@ class Repository:
 
     def jobs(self, db=None):
         if self.remote_operations:
-            return sorted(records(self.snapshot() if db is None else db,'jobs'),key=lambda j:j.get('created_at',j.get('started_at','')),reverse=True)
+            return sorted(records(self.read_tables('Remote_Operations') if db is None else db,'jobs'),key=lambda j:j.get('created_at',j.get('started_at','')),reverse=True)
         with self.connection() as conn:
             return [json.loads(row[0]) for row in conn.execute('SELECT payload FROM jobs ORDER BY rowid DESC')]
 

@@ -35,7 +35,6 @@ attempts = {}
 @asynccontextmanager
 async def lifespan(app):
     repo.initialize()
-    repo.snapshot()  # load remote business and operational state before serving writes
     importer.recover()
     from .tracker import start_auto_export
     tracker_stop = start_auto_export(repo, os.getenv('TRACKER_SHEET_ID', '').strip())
@@ -263,6 +262,8 @@ from .mmu_routes import create_router as create_mmu_router
 app.include_router(create_mmu_router(_RuntimeService('repo'),admin))
 from .buyer_workflow_routes import create_router as create_buyer_workflow_router
 app.include_router(create_buyer_workflow_router(_RuntimeService('repo'),_RuntimeService('importer'),admin))
+from .packing_workspace import create_router as create_packing_workspace_router
+app.include_router(create_packing_workspace_router(_RuntimeService('repo'), admin))
 
 
 @app.post('/api/history/{key}/undo')

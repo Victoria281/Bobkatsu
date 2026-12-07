@@ -47,6 +47,9 @@ class CloudRepository(Repository):
             return super()._read()
         return copy.deepcopy(self.cloud.db)
 
+    def _read_remote_tables(self, tables):
+        return copy.deepcopy({table: self.cloud.db[table] for table in tables})
+
     def _write(self, db, tables=None):
         if not self.remote_operations:
             return super()._write(db, tables)

@@ -92,6 +92,8 @@ class ManualJobs:
                             changes.append(('buyer_sync',key,state))
             if changes:
                 self.repository.operational_batch(changes)
+        if not any(job.get('job_status') in ('running', 'pending') for job in self.repository.jobs()):
+            return
         if self.repository.remote_operations:
             self.repository.mutate(restore)
         else:

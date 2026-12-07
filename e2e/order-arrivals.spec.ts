@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 
 test('global incoming reopens receipts across buyers and arrived releases them without receiving',async({page})=>{
- await page.goto('/');
+ await page.goto('/admin');
  await page.getByLabel('Admin password').fill('demo-admin');
  const login=page.waitForResponse(r=>r.url().endsWith('/api/auth/login'));
  await page.getByRole('button',{name:'Sign in',exact:true}).click();

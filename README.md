@@ -357,3 +357,11 @@ Use **Settings → Buyer report tracker → Sync buyer submissions** to import A
 ### Receipt assumptions and quantity-based packing
 
 [MMU workflow, staged assumption JSON, storage and rollback](docs/mmu-workflow.md) describes explicit availability, separate packed/sent/handover actions, hashtag search, buyer report relinking and quantity-specific CF23 follow-ups. Existing committed receipts and refunds are never automatically reinterpreted.
+
+### Buyer-first packing workspace
+
+Open the app root for **Buyers**, **Hashtags**, **Missing items**, and **Refunds**. Search for a buyer, open their order summary, and select the orders to load their item rows. The full administration workspace is available at `/admin`.
+
+**Save locally** stores a draft in the current browser. **Save to Google Sheets** commits the item additions and packing work statuses to Bobkatsu's configured repository. In demo mode it writes to the demo repository. These packing work statuses are separate from historical receipt and refund quantities.
+
+Existing Google Drive references are opened on demand. Manage older Cloudinary attachments from the full admin workspace. To send the editable packing message to your channel, configure `PACKING_TELEGRAM_BOT_TOKEN` and `PACKING_TELEGRAM_CHAT_ID` on the server and give that bot posting access to the channel. The app asks before sending. It never sends to a buyer automatically.
