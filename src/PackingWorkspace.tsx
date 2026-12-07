@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {ArrowLeft,ArrowRight,Check,ChevronRight,Clipboard,ExternalLink,Flower2,Hash,LogOut,Plus,Search,Send,Users,X} from 'lucide-react';
+import {ArrowLeft,ArrowRight,Check,ChevronRight,Clipboard,ExternalLink,Flower2,Hash,LogOut,Minus,Plus,Search,Send,Users,X} from 'lucide-react';
 import {api} from './model';
 import './packing-workspace.css';
 import {DrivePicture,MmuQueue,RefundBuyerRow,WorkspaceModal,packingStages,type PackingStage,type RefundGroup} from './PackingExtras';
@@ -15,10 +15,10 @@ const tabs:Record<Tab,string>={buyers:'Buyers',hashtags:'Hashtags',missing:'Miss
 type Order={id:string;name:string;hashtags:string[];done:boolean;spreadsheet_url:string};
 type Quantities=Partial<Record<Exclude<Status,"pending">,number>>;
 const quantityStatuses=["packed","unable_to_find","find_vinny","not_secured"] as const;
-type Item={id:string;name:string;order_id:string;quantity:number;variation:string;pack_quantity:number;quantities:Quantities;revision:number;status:Status;drive_url:string};
+type Item={id:string;name:string;order_id:string;quantity:number;variation:string;pack_quantity:number;refund_pending_quantity:number;quantities:Quantities;revision:number;status:Status;drive_url:string};
 type Addition={id:string;name:string;order_id:string;quantity:number;status:Status;drive_url?:string};
 type Change={id:string;revision:number;status:Status;quantities?:Quantities};
-type Draft={changes:Change[];additions:Addition[];message:string;receipt?:{message_id:number;order_ids:string[];text:string}};
+type Draft={changes:Change[];additions:Addition[];message:string;receipt?:{message_id:number;order_ids:string[];text:string;mmu_date?:string}};
 type ReportLine={id:string;name:string;quantity:number;status:'pending'|'packed'|'passed'};
 type ReportEdit={id:string;revision:number;reference:string;lines:ReportLine[]};
 type Report=ReportEdit&{reference:string;description:string;status:string;drive_url:string};
@@ -319,14 +319,29 @@ function BuyerOrders({buyer,workspace,initialQuery,startOnRefunds,returnLabel,on
    {items.filter(item=>item.order_id===order.id).map(item=><div className="pw-item" key={item.id}>
     <div><strong>{item.name}</strong><small>{[item.variation,'× '+item.quantity].filter(Boolean).join(' · ')}</small>
      {item.drive_url&&<DrivePicture url={item.drive_url}/>}</div>
-    {item.pack_quantity>0?<div className="pw-quantities">{quantityStatuses.map(value=><label key={value}>{statuses[value]}
-     <input type="number" min={0} max={item.pack_quantity} aria-label={statuses[value]+' quantity for '+item.name}
-      value={quantities(item)[value]||0} disabled={!!busy} onChange={event=>updateQuantity(item,value,Number(event.target.value))}/>
-    </label>)}<small>Pending: {item.pack_quantity-Object.values(quantities(item)).reduce((a,b)=>a+b,0)}</small></div>:<small>No quantity left to pack</small>}
-
-    <button className="pw-button" disabled={!!busy} aria-label={'Send '+item.name+' for refund'} onClick={()=>{
-     setRefundItem(item);setRefundQuantity(1);setError('');
-    }}>Send for refund</button>
+    <div className="pw-packing-controls">
+     {item.refund_pending_quantity>0&&<strong className="pw-refund-pending">Refund pending · {item.refund_pending_quantity}</strong>}
+     {item.pack_quantity>0?<>
+      <div className="pw-packing-progress"><strong>{item.pack_quantity-Object.values(quantities(item)).reduce((a,b)=>a+b,0)} pending</strong>
+       <button className="pw-button" disabled={!!busy||Object.values(quantities(item)).reduce((a,b)=>a+b,0)>=item.pack_quantity}
+        onClick={()=>updateQuantity(item,'packed',item.pack_quantity-quantityStatuses.slice(1).reduce((total,state)=>total+(quantities(item)[state]||0),0))}>Pack all pending</button>
+      </div>
+      {quantityStatuses.map(value=>{
+       const count=quantities(item)[value]||0;
+       const assigned=Object.values(quantities(item)).reduce((a,b)=>a+b,0);
+       return <div className="pw-packing-step" key={value}><span>{statuses[value]}</span>
+        <div className="pw-stepper">
+         <button className="pw-icon" aria-label={'Remove '+statuses[value]+' unit from '+item.name} disabled={!!busy||count===0} onClick={()=>updateQuantity(item,value,count-1)}><Minus size={15}/></button>
+         <output aria-label={statuses[value]+' quantity for '+item.name}>{count}</output>
+         <button className="pw-icon" aria-label={'Add '+statuses[value]+' unit to '+item.name} disabled={!!busy||assigned>=item.pack_quantity} onClick={()=>updateQuantity(item,value,count+1)}><Plus size={15}/></button>
+        </div>
+       </div>;
+      })}
+      <button className="pw-button pw-send-refund" disabled={!!busy} aria-label={'Send '+item.name+' for refund'} onClick={()=>{
+       setRefundItem(item);setRefundQuantity(1);setError('');
+      }}>Send for refund</button>
+     </>:<small>No quantity left to pack</small>}
+    </div>
    </div>)}
    {draft.additions.filter(item=>item.order_id===order.id).map(item=><div className="pw-item" key={item.id}>
     <div><strong>{item.name}</strong><small>× {item.quantity} · Draft item</small>{item.drive_url&&<DrivePicture url={item.drive_url}/>}</div>
@@ -362,9 +377,9 @@ function BuyerOrders({buyer,workspace,initialQuery,startOnRefunds,returnLabel,on
        if(draft.changes.some(change=>!items.some(item=>item.id===change.id))||draft.additions.some(item=>!loaded.includes(item.order_id)))throw new Error('Load all orders with draft changes before sending.');
        await api(endpoint,'PUT',{changes:draft.changes,additions:draft.additions});
        const finish={order_ids:loaded,text:draft.message};
-       await api(endpoint+'/check-finish','POST',{...finish,message_id:0});
+       const checked=await api(endpoint+'/check-finish','POST',{...finish,message_id:0});
        const result=await api('/packing-workspace/telegram','POST',{text:draft.message});
-       receipt={...finish,message_id:result.message_id};
+       receipt={...finish,message_id:result.message_id,mmu_date:checked.mmu_date};
        const pending={...emptyDraft(),message:draft.message,receipt};
        setDraft(pending);
        try{localStorage.setItem(key,JSON.stringify(pending))}catch{/* Receipt remains available in this page. */}
@@ -406,11 +421,26 @@ function BuyerOrders({buyer,workspace,initialQuery,startOnRefunds,returnLabel,on
      const result=await api(endpoint+'/items/'+encodeURIComponent(refundItem.id)+'/refund','POST',{quantity:refundQuantity});
      setRefundItem(null);
      setRefundRefresh(value=>value+1);
+     const refreshed=await api(endpoint+'/items','POST',{order_ids:loaded});
+     setItems(refreshed.items);
+     const updated:Item|undefined=refreshed.items.find((item:Item)=>item.id===refundItem.id);
+     const change=changes.get(refundItem.id);
+     if(updated&&change){
+      let remaining=updated.pack_quantity;
+      const kept:Quantities={};
+      for(const state of quantityStatuses){
+       kept[state]=Math.min(quantities(refundItem)[state]||0,remaining);
+       remaining-=kept[state]||0;
+      }
+      const next={...draft,changes:draft.changes.map(line=>line.id===updated.id?{...line,revision:updated.revision,quantities:kept}:line)};
+      setDraft(next);
+      if(localStorage.getItem(key))localStorage.setItem(key,JSON.stringify(next));
+     }
      setNotice(result.created?'Item added to Refunds.':'Item is already in Refunds.');
     });
    }}>
     <p>{refundItem.name}</p>
-    <label>Refund quantity<input type="number" min={1} max={refundItem.quantity} step={1} required disabled={!!busy}
+    <label>Refund quantity<input type="number" min={1} max={refundItem.pack_quantity} step={1} required disabled={!!busy}
      value={refundQuantity} onChange={event=>setRefundQuantity(Number(event.target.value))}/></label>
     <button className="pw-primary" disabled={!!busy}>{busy||'Send for refund'}</button>
     {error&&<p className="pw-error" role="alert">{error}</p>}

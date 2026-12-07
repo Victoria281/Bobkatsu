@@ -9,7 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .domain import add, get, now, stable, transition
 from .importer import import_item
-from .packing_actions import RefundEdits, active_rows, register_actions, saturday, save_refund_lines, set_stage
+from .packing_actions import (RefundEdits, active_rows, can_delete_refund, packing_capacity, register_actions,
+                              saturday, save_refund_lines, set_stage, trim_packing_work)
 
 PackingStatus = Literal['packed', 'unable_to_find', 'pending', 'not_secured', 'find_vinny']
 SUMMARY_TABLES = ('Buyers', 'Buyer_Bills', 'Master_Bills', 'Items', 'Discrepancies')
@@ -112,8 +113,7 @@ def safe_drive_link(value):
 
 
 def available(item):
-    return sum((item.get('allocations') or {}).get(state, 0)
-               for state in ('pending', 'packing_announced', 'packed', 'assumed_received'))
+    return packing_capacity(item)
 
 
 def work_quantities(item):
@@ -124,12 +124,24 @@ def work_quantities(item):
     return {state: available(item)} if state != 'pending' else {}
 
 
+def legacy_refund_quantities(db, buyer_id):
+    quantities = defaultdict(int)
+    for row in visible(db.get('Buyer_Followups', [])):
+        if (row.get('buyer_id') == buyer_id and row.get('packing_refund_item')
+                and not row.get('packing_refund_reserved') and row.get('status') in ('pending', 'in_progress', 'open')):
+            quantities[row['packing_refund_item']] += row.get('refund_quantity') or 1
+    return quantities
+
+
 def selected_items(db, buyer_id, order_ids):
+    legacy = legacy_refund_quantities(db, buyer_id)
     return [{
         'id': item['id'], 'order_id': item['master_bill_id'], 'revision': item['revision'],
         'name': item['item_name'], 'variation': item.get('variation') or '',
         'quantity': item['ordered_quantity'], 'status': item_status(item),
-        'pack_quantity': available(item), 'quantities': work_quantities(item),
+        'pack_quantity': max(0, available(item) - legacy[item['id']]),
+        'refund_pending_quantity': item['allocations'].get('pending_refund', 0) + legacy[item['id']],
+        'quantities': trim_packing_work(item, max(0, available(item) - legacy[item['id']])),
         'drive_url': (f"https://drive.google.com/open?id={item['tracker_drive_photo_id']}"
                       if item.get('tracker_drive_photo_id') and item['tracker_drive_photo_id'].replace('-', '').replace('_', '').isalnum()
                       else safe_drive_link(item.get('drive_url') or item.get('google_drive_url'))),
@@ -140,12 +152,13 @@ def apply_save(db, buyer_id, body):
     get(db, 'Buyers', buyer_id)
     if len({row.id for row in body.changes}) != len(body.changes):
         raise ValueError('An item was included twice.')
+    legacy = legacy_refund_quantities(db, buyer_id)
     for change in body.changes:
         item = get(db, 'Items', change.id)
         if item.get('buyer_id') != buyer_id or item.get('dismissed'):
             raise ValueError('Item does not belong to this buyer.')
         quantities = change.quantities.model_dump() if change.quantities is not None else None
-        if quantities is not None and sum(quantities.values()) > available(item):
+        if quantities is not None and sum(quantities.values()) > max(0, available(item) - legacy[item['id']]):
             raise ValueError('Packing quantities exceed the remaining item quantity.')
         if item['revision'] != change.revision:
             if item.get('packing_work_status') == change.status and item.get('packing_work_quantities') == quantities:
@@ -215,6 +228,7 @@ def refund_rows(db, key):
             'confirmed_amount': row.get('confirmed_amount'), 'legacy': is_legacy,
             'workflow': row.get('refund_workflow', 'done' if status in ('refunded', 'completed') else 'none'),
             'urgent': bool(row.get('refund_urgent')), 'group': refund_group(row),
+            'deletable': can_delete_refund(row), 'packing_origin': bool(row.get('packing_refund_item')),
         })
     return rows
 
@@ -234,6 +248,7 @@ class ReportEdit(Strict):
 
 
 class Finalize(Strict):
+    mmu_date: str | None = Field(default=None, pattern=r'^\d{4}-\d{2}-\d{2}$')
     order_ids: list[str] = Field(max_length=100)
     message_id: int
     text: str = Field(min_length=1, max_length=4096)
@@ -280,11 +295,12 @@ def finalize_packing(db, buyer_id, body):
     if any(entry['message_id'] == body.message_id for entry in deliveries):
         return {'saved': True}
     orders = {row['id']: row for row in db['Master_Bills']}
+    legacy = legacy_refund_quantities(db, buyer_id)
     for item in visible(db['Items']):
         if item.get('buyer_id') != buyer_id or item.get('master_bill_id') not in body.order_ids:
             continue
-        quantities = work_quantities(item)
-        if sum(quantities.values()) > available(item):
+        quantities = trim_packing_work(item, max(0, available(item) - legacy[item['id']])) if legacy[item['id']] else work_quantities(item)
+        if sum(quantities.values()) > max(0, available(item) - legacy[item['id']]):
             raise ValueError('An item quantity changed. Reload before finishing packing.')
         order = orders[item['master_bill_id']]
         reference = (order.get('hashtags') or [order['bill_name']])[0]
@@ -310,8 +326,10 @@ def finalize_packing(db, buyer_id, body):
                         reference=row.get('reference') or '', lines=lines))
     deliveries.append({'message_id': body.message_id, 'sent_text': body.text, 'finished_at': now()})
     buyer['revision'] += 1
-    set_stage(db, buyer_id, 'not_packing', saturday())
-    return {'saved': True}
+    day = body.mmu_date or saturday()
+    if buyer.get('username') or any(row.get('buyer_id') == buyer_id for row in db['MMU_Buyers']):
+        set_stage(db, buyer_id, 'packed', day)
+    return {'saved': True, 'mmu_date': day}
 
 
 def create_router(repo, admin):
@@ -420,7 +438,7 @@ def create_router(repo, admin):
 
     @router.post('/buyers/{key}/items')
     def items(key: str, body: OrderSelection):
-        db = repo.read_tables('Items')
+        db = repo.read_tables('Items', 'Buyer_Followups')
         return {'items': selected_items(db, key, set(body.order_ids))}
 
     @router.put('/buyers/{key}')

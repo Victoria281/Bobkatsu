@@ -170,7 +170,7 @@ def test_packing_refund_is_linked_retryable_and_has_no_unverified_cost():
     from backend.packing_actions import PackingRefund, queue_packing_refund, transition_refund
 
     db = seed()
-    item = db['Items'][0]
+    item = db['Items'][1]
     buyer_id = item['buyer_id']
     before = copy.deepcopy(item)
     request = PackingRefund(quantity=2)
@@ -181,8 +181,20 @@ def test_packing_refund_is_linked_retryable_and_has_no_unverified_cost():
     assert line['reference'] == '#thaibookfair'
     assert line['refund_quantity'] == 2
     assert line['amount'] is None
-    assert item == before
+    assert item['allocations']['pending_refund'] == 2
+    assert sum(item['allocations'].values()) == sum(before['allocations'].values())
     with pytest.raises(ValueError, match='total refund cost'):
         transition_refund(db, buyer_id, line['id'], 'settled')
     with pytest.raises(ValueError, match='Choose an item'):
         queue_packing_refund(db, '102', item['id'], request)
+
+
+def test_saturday_roster_switches_at_2350_singapore_time():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from backend.packing_actions import saturday
+
+    sg = ZoneInfo('Asia/Singapore')
+    assert saturday(datetime(2026, 12, 12, 23, 49, tzinfo=sg)) == '2026-12-12'
+    assert saturday(datetime(2026, 12, 12, 23, 50, tzinfo=sg)) == '2026-12-19'

@@ -15,7 +15,7 @@ export type RefundGroup='urgent'|'vinny_to_check'|'other';
 export type RefundRow={
  id:string;revision:number;description:string;reference:string;status:string;quantity:number;currency:string;
  amount?:number;reason?:string;notes?:string;original_amount?:string;original_currency?:string;rate?:string;
- editable?:boolean;legacy:boolean;confirmed_amount?:number;workflow:RefundWorkflow;urgent:boolean;group:RefundGroup;item_ids:string[];buyer_bill_id?:string;
+ editable?:boolean;legacy:boolean;confirmed_amount?:number;deletable:boolean;packing_origin:boolean;workflow:RefundWorkflow;urgent:boolean;group:RefundGroup;item_ids:string[];buyer_bill_id?:string;
 };
 const sgd=(amount:number)=>new Intl.NumberFormat('en-SG',{style:'currency',currency:'SGD'}).format(amount);
 const errors=(error:unknown)=>error instanceof Error?error.message:String(error);

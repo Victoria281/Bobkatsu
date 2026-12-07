@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .domain import add, get, now, stable
+from .domain import add, get, now, stable, transition
 
 PackingStage = Literal['not_packing', 'not_started', 'in_progress', 'find_vinny', 'found_items', 'packed']
 USERNAME = re.compile(r'@[A-Za-z0-9_.]{3,64}')
@@ -68,11 +68,39 @@ class RefundLine(Body):
     cost: RefundCost | None = None
     workflow: RefundWorkflow | None = None
     urgent: bool | None = None
+    delete: bool = False
 
 
 class RefundEdits(Body):
     request_id: UUID
     lines: list[RefundLine] = Field(min_length=1, max_length=500)
+
+
+PACKING_SOURCES = ('pending', 'packing_announced', 'packed', 'assumed_received')
+
+
+def packing_capacity(item):
+    return sum((item.get('allocations') or {}).get(state, 0) for state in PACKING_SOURCES)
+
+
+def trim_packing_work(item, capacity):
+    from .packing_workspace import work_quantities
+    quantities = {}
+    for status, quantity in work_quantities(item).items():
+        kept = min(capacity, quantity)
+        quantities[status] = kept
+        capacity -= kept
+    return quantities
+
+
+def reserve_refund_quantity(db, item, quantity):
+    remaining = quantity
+    for source in PACKING_SOURCES:
+        take = min(remaining, item['allocations'].get(source, 0))
+        if take:
+            transition(db, item, 'pending_refund', take, from_status=source, notes='Sent for refund from packing')
+            remaining -= take
+    item.update(packing_work_status='pending', packing_work_quantities=trim_packing_work(item, packing_capacity(item)))
 
 
 class PackingRefund(Body):
@@ -91,14 +119,23 @@ def queue_packing_refund(db, buyer_id, item_id, body):
         if (row.get('packing_refund_item') == item_id and row.get('buyer_id') == buyer_id
                 and row.get('status') in ('pending', 'in_progress', 'open')
                 and not row.get('dismissed') and not row.get('ignored')):
+            if not row.get('packing_refund_reserved'):
+                quantity = row.get('refund_quantity') or 1
+                if quantity > packing_capacity(item):
+                    raise ValueError('The existing refund quantity exceeds the remaining packing quantity.')
+                reserve_refund_quantity(db, item, quantity)
+                row.update(packing_refund_reserved=quantity, revision=row['revision']+1)
             return {'created': False}
+    if body.quantity > packing_capacity(item):
+        raise ValueError('Refund quantity exceeds the remaining packing quantity.')
     order = get(db, 'Master_Bills', item['master_bill_id'])
     row = save_followup(db, buyer, {
         'description': item['item_name'], 'kind': 'refund', 'item_ids': [item_id],
         'reference': (order.get('hashtags') or [''])[0], 'whole_order': False, 'amount': None, 'notes': '',
         'item_quantities': [{'item_id': item_id, 'quantity': body.quantity}],
     })
-    row.update(packing_refund_item=item_id, refund_quantity=body.quantity)
+    reserve_refund_quantity(db, item, body.quantity)
+    row.update(packing_refund_item=item_id, refund_quantity=body.quantity, packing_refund_reserved=body.quantity)
     return {'created': True}
 
 
@@ -106,8 +143,11 @@ class RefundState(Body):
     status: Literal['rejected', 'settled', 'missing_item']
 
 
-def saturday():
-    today = datetime.now(ZoneInfo('Asia/Singapore')).date()
+def saturday(at=None):
+    local = (at or datetime.now(ZoneInfo('Asia/Singapore'))).astimezone(ZoneInfo('Asia/Singapore'))
+    today = local.date()
+    if today.weekday() == 5 and (local.hour, local.minute) >= (23, 50):
+        today += timedelta(days=1)
     return (today + timedelta(days=(5 - today.weekday()) % 7)).isoformat()
 
 
@@ -283,6 +323,11 @@ def make_refund(db, buyer_id, body, *, key=None, quantity=None):
     return row
 
 
+def can_delete_refund(row):
+    return (row.get('kind') == 'refund' and row.get('refund_reason') is not None
+            and not row.get('packing_refund_item') and row.get('status') in ('pending', 'in_progress', 'open'))
+
+
 def save_refund_lines(db, buyer_id, body):
     buyer = get(db, 'Buyers', buyer_id)
     if buyer.get('dismissed') or buyer.get('ignored'):
@@ -295,17 +340,22 @@ def save_refund_lines(db, buyer_id, body):
     for line in body.lines:
         row = followups.get(line.id) or legacy.get(line.id)
         if row:
+            if row.get('buyer_id') == buyer_id and row.get('refund_edit_request') == request_id:
+                continue
             if (row.get('buyer_id') != buyer_id or row.get('dismissed') or row.get('ignored')
                     or (line.id in followups and row.get('kind') != 'refund')):
                 raise ValueError('Refund does not belong to this buyer.')
-            if row.get('refund_edit_request') == request_id:
-                continue
             if row['revision'] != line.revision:
                 raise HTTPException(409, 'A refund changed after this draft was opened. Your draft is still saved locally.')
-            edit_refund_line(row, line, line.id not in followups, db)
+            if line.delete:
+                if not can_delete_refund(row):
+                    raise ValueError('Only open refunds added manually can be deleted here.')
+                row['dismissed'] = True
+            else:
+                edit_refund_line(row, line, line.id not in followups, db)
             row.update(revision=row['revision'] + 1, updated_at=now())
         else:
-            if line.revision:
+            if line.revision or line.delete:
                 raise HTTPException(409, 'A refund is no longer available. Your draft is still saved locally.')
             try:
                 if str(UUID(line.id)) != line.id:
@@ -339,6 +389,8 @@ def edit_refund_line(row, line, legacy, db):
     if line.reason is not None:
         row['refund_reason'] = line.reason
     if line.quantity is not None:
+        if row.get('packing_refund_item') and line.quantity != row.get('refund_quantity'):
+            raise ValueError('The quantity sent from packing is locked.')
         item_ids = [row['item_id']] if row.get('item_id') else row.get('item_ids') or []
         if item_ids and line.quantity > sum(get(db, 'Items', key)['ordered_quantity'] for key in item_ids):
             raise ValueError('Refund quantity exceeds ordered quantity.')
@@ -364,7 +416,8 @@ def transition_refund(db, buyer_id, key, state):
     legacy = row is None
     if legacy:
         row = get(db, 'Refunds', key)
-    if row.get('buyer_id') != buyer_id or not legacy and row.get('kind') != 'refund':
+    if (row.get('buyer_id') != buyer_id or row.get('dismissed') or row.get('ignored')
+            or not legacy and row.get('kind') != 'refund'):
         raise ValueError('Refund does not belong to this buyer.')
     current = row.get('refund_status' if legacy else 'status')
     if current not in ('pending', 'partial', 'in_progress', 'open'):
@@ -373,7 +426,24 @@ def transition_refund(db, buyer_id, key, state):
         raise ValueError('This refund has already been closed.')
     if state == 'settled' and row.get('packing_refund_item') and row.get('amount') is None:
         raise ValueError('Enter the total refund cost in the buyer’s Refunds tab before settling.')
-    if state == 'missing_item':
+    reserved = row.get('packing_refund_reserved', 0)
+    if row.get('packing_refund_item') and not reserved and state != 'rejected':
+        item = get(db, 'Items', row['packing_refund_item'])
+        reserved = row.get('refund_quantity') or 1
+        if reserved > packing_capacity(item):
+            raise ValueError('The existing refund quantity exceeds the remaining packing quantity.')
+        reserve_refund_quantity(db, item, reserved)
+        row['packing_refund_reserved'] = reserved
+    if reserved:
+        item = get(db, 'Items', row['packing_refund_item'])
+        target = {'rejected': 'pending', 'settled': 'refunded', 'missing_item': 'missing'}[state]
+        transition(db, item, target, reserved, from_status='pending_refund',
+                   notes=row.get('description') or 'Packing refund resolved')
+        if state == 'missing_item':
+            report = db['Discrepancies'][-1]
+            report.update(reference=row.get('reference') or '', master_bill_id=item['master_bill_id'])
+            row['converted_report_id'] = report['id']
+    elif state == 'missing_item':
         item_ids = [row['item_id']] if legacy and row.get('item_id') else row.get('item_ids', [])
         item_id = item_ids[0] if len(item_ids) == 1 else None
         name = get(db, 'Items', item_id)['item_name'] if item_id else ''
@@ -393,6 +463,8 @@ def transition_refund(db, buyer_id, key, state):
             row['refund_status'] = 'cancelled'
     else:
         row['status'] = 'completed' if state == 'settled' else 'cancelled'
+    if state == 'settled':
+        row['refund_workflow'] = 'done'
     row.update(packing_refund_outcome=state, updated_at=now(), revision=row['revision']+1)
     return row
 

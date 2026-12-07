@@ -7,7 +7,7 @@ type Order={id:string;name:string;hashtags:string[]};
 type Item={id:string;name:string;variation:string};
 type Cost={currency:string;amount:string;rate:string|null};
 type Fields={name:string;hashtag:string;quantity:string;notes:string;reason?:RefundReason;cost:Cost;workflow:RefundWorkflow;urgent:boolean;item_id:string|null};
-type Line=Partial<Fields>&{id:string;revision:number};
+type Line=Partial<Fields>&{id:string;revision:number;delete?:boolean};
 type Draft={request_id:string;lines:Line[]};
 
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
@@ -68,8 +68,8 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
    return newDraft(previous.lines.map((entry,i)=>i===index?{...entry,...fields}:entry));
   });
  };
- const persist=()=>{
-  if(draft.lines.length)localStorage.setItem(storageKey,JSON.stringify(draft));
+ const persist=(value=draft)=>{
+  if(value.lines.length)localStorage.setItem(storageKey,JSON.stringify(value));
   else localStorage.removeItem(storageKey);
  };
  const save=async(event:React.FormEvent)=>{
@@ -91,7 +91,26 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
  };
 
  const savedLines=rows?.map(row=>({id:row.id,revision:row.revision}))??[];
- const lines=[...savedLines,...draft.lines.filter(line=>!savedLines.some(row=>row.id===line.id))];
+ const lines=[...savedLines,...draft.lines.filter(line=>!savedLines.some(row=>row.id===line.id))]
+  .filter(line=>!draft.lines.some(edit=>edit.id===line.id&&edit.delete));
+ const done=lines.filter(line=>rows?.some(row=>row.id===line.id&&row.workflow==='done'));
+ const renderLine=(line:Line)=>{
+  const row=rows?.find(entry=>entry.id===line.id);
+  const edit=draft.lines.find(entry=>entry.id===line.id);
+  const fields:Fields=row?{
+   name:row.description,hashtag:row.reference,quantity:String(row.quantity),notes:row.notes||'',reason:row.reason&&Object.hasOwn(refundReasons,row.reason)?row.reason as RefundReason:undefined,workflow:row.workflow,urgent:row.urgent,item_id:null,
+   cost:{amount:String((row.legacy?row.amount:row.original_amount??row.amount)??''),currency:row.legacy?row.currency:row.original_currency||row.currency,rate:row.rate??null},...edit,
+  }:{...emptyFields,...edit};
+  return <RefundFields key={line.id} fields={fields} row={row} orders={orders} endpoint={endpoint} disabled={saving}
+   onChange={fields=>setFields(edit??line,fields)}
+   onRemove={!row||row.deletable?()=>{
+    if(row&&!window.confirm('Delete this refund item? Save to Google Sheets to confirm the deletion.'))return;
+    const remaining=draft.lines.filter(entry=>entry.id!==line.id);
+    const next=newDraft(row?[...remaining,{...line,delete:true}]:remaining);
+    try{persist(next);setDraft(next);setStatus(row?'Deletion ready to save to Google Sheets.':'');setError('')}
+    catch(reason){setError(errorText(reason))}
+   }:undefined}/>;
+ };
 
  return <section className="pw-card pw-buyer-refunds" aria-label="Buyer refunds">
   {rows===null?<p className={error?'pw-error':'pw-state'} role={error?'alert':'status'}>{error||'Loading refunds…'}
@@ -101,21 +120,11 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
      <button type="button" className="pw-button" onClick={addLine} disabled={saving}><Plus size={15}/> Add item</button>
     </div>
     {!lines.length&&<p className="pw-state">No refund items</p>}
-    {lines.map(line=>{
-     const row=rows.find(entry=>entry.id===line.id);
-     const edit=draft.lines.find(entry=>entry.id===line.id);
-     const fields:Fields=row?{
-      name:row.description,hashtag:row.reference,quantity:String(row.quantity),notes:row.notes||'',reason:row.reason&&Object.hasOwn(refundReasons,row.reason)?row.reason as RefundReason:undefined,workflow:row.workflow,urgent:row.urgent,item_id:null,
-      cost:{amount:String((row.legacy?row.amount:row.original_amount??row.amount)??''),currency:row.legacy?row.currency:row.original_currency||row.currency,rate:row.rate??null},...edit,
-     }:{...emptyFields,...edit};
-     return <RefundFields key={line.id} fields={fields} row={row} orders={orders} endpoint={endpoint} disabled={saving}
-      onChange={fields=>setFields(edit??line,fields)}
-      onRemove={line.revision===0?()=>{
-       setStatus('');setError('');
-       setDraft(previous=>newDraft(previous.lines.filter(entry=>entry.id!==line.id)));
-      }:undefined}/>;
-    })}
-    {lines.length>0&&<div className="pw-actions">
+    {lines.filter(line=>!done.includes(line)).map(renderLine)}
+    {!!done.length&&<details className="pw-refund-done"><summary>Completed ({done.length})</summary>
+     <div className="pw-stack">{done.map(renderLine)}</div>
+    </details>}
+    {(lines.length>0||draft.lines.length>0)&&<div className="pw-actions">
      <button type="button" className="pw-button" disabled={saving} onClick={()=>{
       setError('');setStatus('');
       try{persist();setStatus('Draft saved on this device')}catch(reason){setError(errorText(reason))}
@@ -153,7 +162,7 @@ function RefundFields({fields,row,orders,endpoint,disabled,onChange,onRemove}:{
   <div className="pw-refund-grid">
    <label>Hashtag<input value={fields.hashtag} maxLength={100} onChange={event=>onChange({hashtag:event.target.value})}/></label>
    <label>Item name<input value={fields.name} maxLength={500} required={!row} onChange={event=>onChange({name:event.target.value})}/></label>
-   <label>Quantity<input type="number" min={1} max={1000000} step={1} required value={fields.quantity} onChange={event=>onChange({quantity:event.target.value})}/></label>
+   <label>Quantity<input readOnly={row?.packing_origin} type="number" min={1} max={1000000} step={1} required value={fields.quantity} onChange={event=>onChange({quantity:event.target.value})}/></label>
   </div>
   {!row&&orders.length>0&&<details>
    <summary>{fields.item_id?'Linked purchased item':'Link purchased item'}</summary>
@@ -194,8 +203,8 @@ function RefundFields({fields,row,orders,endpoint,disabled,onChange,onRemove}:{
     {Object.entries(refundWorkflow).map(([value,label])=><option key={value} value={value}>{label}</option>)}
    </select></label>
    <label className="pw-refund-urgent"><input type="checkbox" checked={fields.urgent} onChange={event=>onChange({urgent:event.target.checked})}/> Urgent</label>
-   {onRemove&&<button type="button" className="pw-button" onClick={onRemove}>Remove draft item</button>}
+   {onRemove&&<button type="button" className="pw-button" onClick={onRemove}>{row?'Delete refund':'Remove draft item'}</button>}
   </div>
-  {row&&<p className="pw-helper">Record status {row.status.replaceAll('_',' ')}</p>}
+
  </fieldset>;
 }

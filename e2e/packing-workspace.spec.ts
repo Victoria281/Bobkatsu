@@ -26,14 +26,14 @@ test('mobile workspace loads scoped lists and selected items and saves a packing
  expect(requests).not.toContain('/api/packing-workspace/buyers/101/items');
  await order.check();
  await page.getByRole('button',{name:'Load 1 order'}).click();
- await page.getByLabel('Packed quantity for Acrylic stand').fill('1');
+ await page.getByRole('button',{name:'Add Packed unit to Acrylic stand'}).click();
  await page.getByRole('button',{name:'Save locally'}).click();
- await expect(page.getByRole('status')).toContainText('Draft saved on this device');
+ await expect(page.locator('.pw-notice')).toContainText('Draft saved on this device');
  await page.getByRole('button',{name:'Form packing message'}).click();
  await expect(page.getByRole('textbox',{name:'Message',exact:true})).toHaveValue(/#thaibookfair/);
  await page.getByRole('button',{name:'Save to Google Sheets'}).click();
- await expect(page.getByRole('status')).toContainText('Saved to Google Sheets');
- await expect(page.getByLabel('Packed quantity for Acrylic stand')).toHaveValue('1');
+ await expect(page.locator('.pw-notice')).toContainText('Saved to Google Sheets');
+ await expect(page.getByLabel('Packed quantity for Acrylic stand')).toHaveText('1');
  await expect(page.getByRole('button',{name:'Send to Telegram channel'})).toBeDisabled();
  expect(requests).not.toContain('/api/data');
  expect(requests.some(path=>path.startsWith('/api/media/'))).toBe(false);
@@ -167,6 +167,9 @@ test('buyer refunds preserve a local draft and retry a Sheets save without dupli
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
  await expect(refunds.locator('fieldset')).toHaveCount(2);
+ const completed=refunds.locator('details.pw-refund-done');
+ await expect(completed).toHaveJSProperty('open',false);
+ await expect(completed.getByRole('group',{name:'Acrylic stand'})).toBeHidden();
  expect(await page.locator('body').evaluate(el=>el.scrollWidth)).toBeLessThanOrEqual(390);
  await manual.getByLabel('Total refund cost').fill('18.50');
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
@@ -208,12 +211,17 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
   await dialog.getByRole('button',{name:'Send for refund'}).click();
  };
  await send();
- await expect(page.getByRole('status')).toHaveText('Item added to Refunds.');
- await send();
- await expect(page.getByRole('status')).toHaveText('Item is already in Refunds.');
+ await expect(page.locator('.pw-notice')).toHaveText('Item added to Refunds.');
+ await expect(page.getByText('Refund pending · 2',{exact:true})).toBeVisible();
+ const stand=page.locator('.pw-item').filter({hasText:'Acrylic stand'});
+ await expect(stand.getByText('1 pending',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Send Photocard set for refund'}).click();
+ await dialog.getByLabel('Refund quantity').fill('2');
  await dialog.getByRole('button',{name:'Send for refund'}).click();
- await expect(page.getByRole('status')).toHaveText('Item added to Refunds.');
+ await expect(page.locator('.pw-notice')).toHaveText('Item added to Refunds.');
+ const cards=page.locator('.pw-item').filter({hasText:'Photocard set'});
+ await expect(cards.getByText('No quantity left to pack')).toBeVisible();
+ await expect(cards.getByRole('button',{name:/Add Packed unit/})).toHaveCount(0);
  await buyerSections.getByRole('button',{name:'Refunds'}).click();
  const acrylic=refunds.getByRole('group',{name:'Acrylic stand'});
  const photocard=refunds.getByRole('group',{name:'Photocard set'});
@@ -234,4 +242,32 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
  await expect(groups.nth(0).getByText(/Amount pending/)).toBeVisible();
  await groups.nth(1).locator('.pw-refund-row summary').filter({hasText:'Mika Wong'}).click();
  await expect(groups.nth(1).getByText('Photocard set',{exact:true})).toBeVisible();
+});
+
+test('manually added refunds can be deleted and a sent buyer stays in Saturday MMU',async({page})=>{
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await page.getByRole('button',{name:/Kai Chen/}).click();
+ await page.getByRole('button',{name:'Start packing'}).click();
+ await expect(page.getByLabel('Packing status')).toHaveValue('not_started');
+ await page.getByRole('button',{name:'Start refund tracking'}).click();
+ const refunds=page.getByRole('region',{name:'Buyer refunds'});
+ await refunds.getByLabel('Item name').fill('Manual test line');
+ await refunds.getByLabel('Total refund cost').fill('5');
+ await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
+ await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
+ page.once('dialog',dialog=>dialog.accept());
+ await refunds.getByRole('button',{name:'Delete refund'}).click();
+ await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
+ await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
+ await expect(refunds.getByText('No refund items')).toBeVisible();
+
+ const session=await (await page.request.get('/api/auth/session')).json();
+ const result=await page.request.post('/api/packing-workspace/buyers/104/finish',{
+  headers:{'X-CSRF-Token':session.csrf},data:{order_ids:[],message_id:9876,text:'Demo packing message'},
+ });
+ expect(result.ok()).toBe(true);
+ await page.getByRole('button',{name:'Buyers',exact:true}).last().click();
+ await expect(page.getByRole('region',{name:'Saturday MMU queue'}).getByRole('button',{name:/Kai Chen/})).toContainText('Packed');
 });

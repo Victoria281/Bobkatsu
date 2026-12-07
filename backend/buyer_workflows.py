@@ -75,7 +75,7 @@ def merge_temporary(db,source_id,target_id):
 def followup_hold(db,item):
     from .order_arrivals import incoming
     if incoming(db,item['master_bill_id']):return True
-    return any(f['buyer_id']==item['buyer_id'] and f['status'] in ('pending','in_progress') and
+    return any(not f.get('dismissed') and f['buyer_id']==item['buyer_id'] and f['status'] in ('pending','in_progress') and
         (item['id'] in f.get('item_ids',[]) or f.get('whole_order') and f.get('master_bill_id')==item['master_bill_id'])
         for f in db['Buyer_Followups'])
 
@@ -84,7 +84,7 @@ def held_quantity(db,item):
     if incoming(db,item['master_bill_id']):return item['ordered_quantity']
     held=0
     for f in db['Buyer_Followups']:
-        if f['buyer_id']!=item['buyer_id'] or f['status'] not in ('pending','in_progress'):continue
+        if f.get('dismissed') or f['buyer_id']!=item['buyer_id'] or f['status'] not in ('pending','in_progress'):continue
         quantities=f.get('item_quantities',[])
         if quantities:held+=sum(q['quantity'] for q in quantities if q['item_id']==item['id'])
         elif item['id'] in f.get('item_ids',[]) or f.get('whole_order') and f.get('master_bill_id')==item['master_bill_id']:held+=item['ordered_quantity']
@@ -93,7 +93,7 @@ def held_quantity(db,item):
 def order_hold(db,buyer_id,bill_id):
     from .order_arrivals import incoming
     if incoming(db,bill_id):return True
-    return any(f['buyer_id']==buyer_id and f['status'] in ('pending','in_progress') and f.get('whole_order') and f.get('master_bill_id')==bill_id for f in db['Buyer_Followups'])
+    return any(not f.get('dismissed') and f['buyer_id']==buyer_id and f['status'] in ('pending','in_progress') and f.get('whole_order') and f.get('master_bill_id')==bill_id for f in db['Buyer_Followups'])
 
 def report_hold(db,report):
     item=next((i for i in db['Items'] if i['id']==report.get('item_id')),None)
