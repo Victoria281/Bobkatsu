@@ -15,7 +15,7 @@ export type RefundGroup='urgent'|'vinny_to_check'|'other';
 export type RefundRow={
  id:string;revision:number;description:string;reference:string;status:string;quantity:number;currency:string;
  amount?:number;reason?:string;notes?:string;original_amount?:string;original_currency?:string;rate?:string;
- editable?:boolean;legacy:boolean;confirmed_amount?:number;deletable:boolean;packing_origin:boolean;workflow:RefundWorkflow;urgent:boolean;group:RefundGroup;item_ids:string[];buyer_bill_id?:string;
+ editable?:boolean;in_overview:boolean;legacy:boolean;confirmed_amount?:number;deletable:boolean;packing_origin:boolean;workflow:RefundWorkflow;urgent:boolean;group:RefundGroup;item_ids:string[];buyer_bill_id?:string;
 };
 const sgd=(amount:number)=>new Intl.NumberFormat('en-SG',{style:'currency',currency:'SGD'}).format(amount);
 const errors=(error:unknown)=>error instanceof Error?error.message:String(error);
@@ -75,7 +75,7 @@ export function DrivePicture({url}:{url:string}){
 
 export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[];onChanged:()=>Promise<void>}){
  const [busy,setBusy]=useState(''),[error,setError]=useState('');
- const open=rows.filter(row=>['pending','in_progress','open','proposed','approved','partial'].includes(row.status));
+ const open=rows.filter(row=>row.in_overview);
  return <div className="pw-refund-items">
   {!open.length&&<p className="pw-state">No open refunds.</p>}
   {open.map(row=><article key={row.id}>
@@ -96,14 +96,18 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
  </div>;
 }
 
-export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:{id:string;display_name:string;username:string;count?:number;refund_total?:number;refund_group?:RefundGroup};onOpen:()=>void;onChanged:()=>void}){
+export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:{id:string;display_name:string;username:string;count?:number;refund_total?:number|null;refund_amounts_pending?:number;refund_group?:RefundGroup};onOpen:()=>void;onChanged:()=>void}){
  const [rows,setRows]=useState<RefundRow[]|null>(null),[error,setError]=useState('');
+ const count=buyer.count||0;
+ const pending=buyer.refund_amounts_pending||0;
+ const total=buyer.refund_total;
+ const amountLabel=total==null?(pending?'Amount pending':'No SGD total'):sgd(total)+(pending?' + amounts pending':'');
  const refresh=async()=>{
   try{setRows((await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+'/refunds')).refunds)}
   catch(e){setError(errors(e))}
  };
  return <details className="pw-refund-row" onToggle={event=>{if(event.currentTarget.open&&!rows)void refresh()}}>
-  <summary><strong>{buyer.display_name||buyer.username}</strong><span>{buyer.count||0} items · {sgd(buyer.refund_total||0)}</span></summary>
+  <summary><strong>{buyer.display_name||buyer.username}</strong><span>{count} {count===1?'item':'items'} · {amountLabel}</span></summary>
   {rows?<Refunds buyerId={buyer.id} rows={rows.filter(row=>row.group===buyer.refund_group)} onChanged={async()=>{await refresh();onChanged()}}/>:
    <p className={error?'pw-error':'pw-state'} role={error?'alert':'status'}>{error||'Loading refunds…'}</p>}
   <button className="pw-back pw-refund-link" onClick={onOpen}>Open buyer</button>

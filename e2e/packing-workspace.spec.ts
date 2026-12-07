@@ -178,7 +178,7 @@ test('buyer refunds preserve a local draft and retry a Sheets save without dupli
  await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'Refunds'}).click();
  const urgent=page.getByRole('region',{name:'Urgent',exact:true});
  const summary=urgent.locator('.pw-refund-row summary').filter({hasText:'Sarah Lee'});
- await expect(summary).toContainText('1 items');
+ await expect(summary).toContainText('1 item');
  await expect(summary).toContainText('18.50');
  await summary.click();
  await expect(urgent.getByText('Vintage pin',{exact:true})).toBeVisible();
@@ -239,7 +239,7 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
  await expect(groups.nth(2)).toHaveJSProperty('open',false);
  await groups.nth(0).locator('.pw-refund-row summary').filter({hasText:'Mika Wong'}).click();
  await expect(groups.nth(0).getByText('Acrylic stand',{exact:true})).toBeVisible();
- await expect(groups.nth(0).getByText(/Amount pending/)).toBeVisible();
+ await expect(groups.nth(0).locator('summary').getByText('1 item · Amount pending',{exact:true})).toBeVisible();
  await groups.nth(1).locator('.pw-refund-row summary').filter({hasText:'Mika Wong'}).click();
  await expect(groups.nth(1).getByText('Photocard set',{exact:true})).toBeVisible();
 });

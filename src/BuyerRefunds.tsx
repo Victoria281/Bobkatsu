@@ -104,7 +104,7 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
   return <RefundFields key={line.id} fields={fields} row={row} orders={orders} endpoint={endpoint} disabled={saving}
    onChange={fields=>setFields(edit??line,fields)}
    onRemove={!row||row.deletable?()=>{
-    if(row&&!window.confirm('Delete this refund item? Save to Google Sheets to confirm the deletion.'))return;
+    if(row&&!window.confirm('Delete this refund request? Save to Google Sheets to apply the deletion.'))return;
     const remaining=draft.lines.filter(entry=>entry.id!==line.id);
     const next=newDraft(row?[...remaining,{...line,delete:true}]:remaining);
     try{persist(next);setDraft(next);setStatus(row?'Deletion ready to save to Google Sheets.':'');setError('')}

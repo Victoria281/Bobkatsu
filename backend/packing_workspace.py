@@ -193,10 +193,31 @@ def apply_save(db, buyer_id, body):
 REFUND_GROUPS = ('urgent', 'vinny_to_check', 'other')
 
 
+def refund_workflow(row):
+    status = row.get('refund_status') or row.get('status')
+    return row.get('refund_workflow', 'done' if status in ('refunded', 'completed') else 'none')
+
+
 def refund_group(row):
+    workflow = refund_workflow(row)
+    if workflow == 'done':
+        return 'other'
     if row.get('refund_urgent'):
         return 'urgent'
-    return 'vinny_to_check' if row.get('refund_workflow') == 'vinny_to_check' else 'other'
+    return 'vinny_to_check' if workflow == 'vinny_to_check' else 'other'
+
+
+def refund_in_overview(row, is_legacy):
+    workflow = refund_workflow(row)
+    if workflow != 'done' and (row.get('refund_urgent') or workflow == 'vinny_to_check'):
+        return True
+    if is_legacy:
+        return row.get('refund_status') not in ('refunded', 'cancelled')
+    return row.get('status') in ('pending', 'in_progress', 'open')
+
+
+def refund_amount(row, is_legacy):
+    return row.get('proposed_amount' if is_legacy else 'amount')
 
 
 def refund_rows(db, key):
@@ -215,10 +236,12 @@ def refund_rows(db, key):
         order = orders.get(item.get('master_bill_id') or bill.get('master_bill_id'), {})
         status = row.get('refund_status' if is_legacy else 'status') or ''
         currency = (row.get('currency') or 'SGD') if is_legacy else 'SGD'
-        amount = row.get('proposed_amount' if is_legacy else 'amount')
+        amount = refund_amount(row, is_legacy)
         quantity = row.get('refund_quantity') or sum(q['quantity'] for q in row.get('item_quantities') or []) or 1
         rows.append({
-            'id': row['id'], 'revision': row['revision'], 'status': status, 'editable': True,
+            'id': row['id'], 'revision': row['revision'], 'status': status,
+            'editable': status in ('pending', 'partial', 'in_progress', 'open'),
+            'in_overview': refund_in_overview(row, is_legacy),
             'description': row.get('description') or item.get('item_name') or order.get('bill_name') or row.get('reason') or '',
             'reference': row.get('reference', (order.get('hashtags') or [''])[0]) or '',
             'quantity': quantity, 'item_ids': item_ids, 'buyer_bill_id': row.get('buyer_bill_id'),
@@ -226,7 +249,7 @@ def refund_rows(db, key):
             'original_amount': row.get('original_amount'), 'original_currency': row.get('original_currency'),
             'rate': row.get('sgd_rate'), 'reason': row.get('refund_reason') or row.get('reason'),
             'confirmed_amount': row.get('confirmed_amount'), 'legacy': is_legacy,
-            'workflow': row.get('refund_workflow', 'done' if status in ('refunded', 'completed') else 'none'),
+            'workflow': refund_workflow(row),
             'urgent': bool(row.get('refund_urgent')), 'group': refund_group(row),
             'deletable': can_delete_refund(row), 'packing_origin': bool(row.get('packing_refund_item')),
         })
@@ -367,22 +390,29 @@ def create_router(repo, admin):
         totals = defaultdict(float)
         grouped_counts = defaultdict(int)
         grouped_totals = defaultdict(float)
+        grouped_amounts = defaultdict(int)
+        grouped_pending = defaultdict(int)
         if view == 'missing':
             for report in visible(db['Discrepancies']):
                 if report.get('status') == 'open':
                     counts[report.get('buyer_id')] += 1
         elif view == 'refunds':
-            legacy = [(row, row.get('proposed_amount') if (row.get('currency') or 'SGD') == 'SGD' else None)
-                      for row in visible(db['Refunds']) if row.get('refund_status') not in ('refunded', 'cancelled')]
-            followups = [(row, row.get('amount')) for row in visible(db['Buyer_Followups'])
-                         if row.get('kind') == 'refund' and row.get('status') in ('pending', 'in_progress', 'open')]
-            for row, amount in legacy + followups:
+            legacy = [(row, True) for row in visible(db['Refunds'])]
+            followups = [(row, False) for row in visible(db['Buyer_Followups']) if row.get('kind') == 'refund']
+            for row, is_legacy in legacy + followups:
+                if not refund_in_overview(row, is_legacy):
+                    continue
                 buyer_id = row.get('buyer_id')
                 counts[buyer_id] += 1
-                totals[buyer_id] += amount or 0
                 group_key = (refund_group(row), buyer_id)
                 grouped_counts[group_key] += 1
-                grouped_totals[group_key] += amount or 0
+                amount = refund_amount(row, is_legacy)
+                if amount is None:
+                    grouped_pending[group_key] += 1
+                elif not is_legacy or (row.get('currency') or 'SGD') == 'SGD':
+                    totals[buyer_id] += amount
+                    grouped_totals[group_key] += amount
+                    grouped_amounts[group_key] += 1
         hashtag_buyers = None
         if hashtag:
             target = hashtag.strip().casefold().lstrip('#')
@@ -400,7 +430,8 @@ def create_router(repo, admin):
         matches.sort(key=lambda row: (str(row.get('display_name') or row.get('username') or '').casefold(), row['id']))
         if view == 'refunds' and group_refunds:
             entries = [{**buyer_info(row), 'refund_group': group, 'count': grouped_counts[group, row['id']],
-                        'refund_total': round(grouped_totals[group, row['id']], 2)}
+                        'refund_total': (round(grouped_totals[group, row['id']], 2) if grouped_amounts[group, row['id']] else None),
+                        'refund_amounts_pending': grouped_pending[group, row['id']]}
                        for group in REFUND_GROUPS for row in matches if grouped_counts[group, row['id']]]
         else:
             entries = [{**buyer_info(row), 'count': counts[row['id']], 'refund_total': round(totals[row['id']], 2)}

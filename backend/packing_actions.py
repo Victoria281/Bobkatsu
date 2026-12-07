@@ -324,8 +324,18 @@ def make_refund(db, buyer_id, body, *, key=None, quantity=None):
 
 
 def can_delete_refund(row):
-    return (row.get('kind') == 'refund' and row.get('refund_reason') is not None
-            and not row.get('packing_refund_item') and row.get('status') in ('pending', 'in_progress', 'open'))
+    return (row.get('confirmed_amount') is None and not row.get('refunded_at')
+            and row.get('refund_status') != 'refunded' and row.get('packing_refund_outcome') != 'settled')
+
+
+def delete_refund(db, row):
+    if not can_delete_refund(row):
+        raise ValueError('This refund has a recorded payment and cannot be deleted.')
+    reserved = row.get('packing_refund_reserved') or 0
+    if reserved and row.get('status') in ('pending', 'in_progress', 'open'):
+        item = get(db, 'Items', row['packing_refund_item'])
+        transition(db, item, 'pending', reserved, from_status='pending_refund', notes='Refund request deleted')
+    row['dismissed'] = True
 
 
 def save_refund_lines(db, buyer_id, body):
@@ -348,9 +358,7 @@ def save_refund_lines(db, buyer_id, body):
             if row['revision'] != line.revision:
                 raise HTTPException(409, 'A refund changed after this draft was opened. Your draft is still saved locally.')
             if line.delete:
-                if not can_delete_refund(row):
-                    raise ValueError('Only open refunds added manually can be deleted here.')
-                row['dismissed'] = True
+                delete_refund(db, row)
             else:
                 edit_refund_line(row, line, line.id not in followups, db)
             row.update(revision=row['revision'] + 1, updated_at=now())

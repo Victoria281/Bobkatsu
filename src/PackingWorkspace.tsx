@@ -9,7 +9,7 @@ const statuses={
  packed:'Packed',unable_to_find:'Unable to find',pending:'Pending',not_secured:'Not secured',find_vinny:'Find Vinny',
 };
 type Status=keyof typeof statuses;
-type Buyer={id:string;display_name:string;username:string;count?:number;refund_total?:number;refund_group?:RefundGroup;follow_up?:boolean};
+type Buyer={id:string;display_name:string;username:string;count?:number;refund_total?:number|null;refund_amounts_pending?:number;refund_group?:RefundGroup;follow_up?:boolean};
 type Tab='buyers'|'hashtags'|'missing'|'refunds';
 const tabs:Record<Tab,string>={buyers:'Buyers',hashtags:'Hashtags',missing:'Missing items',refunds:'Refunds'};
 type Order={id:string;name:string;hashtags:string[];done:boolean;spreadsheet_url:string};

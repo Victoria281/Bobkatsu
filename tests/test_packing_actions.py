@@ -198,3 +198,62 @@ def test_saturday_roster_switches_at_2350_singapore_time():
     sg = ZoneInfo('Asia/Singapore')
     assert saturday(datetime(2026, 12, 12, 23, 49, tzinfo=sg)) == '2026-12-12'
     assert saturday(datetime(2026, 12, 12, 23, 50, tzinfo=sg)) == '2026-12-19'
+
+
+def test_refund_overview_includes_completed_legacy_workflow_flagged_for_review(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.packing_workspace import create_router
+    from backend.store import Repository
+
+    repo = Repository(tmp_path, demo=True)
+
+    def setup(db):
+        add(db, 'Buyer_Followups', buyer_id='106', kind='refund', description='Personal Orders',
+            status='completed', refund_workflow='vinny_to_check', refund_urgent=True, amount=217.80)
+        add(db, 'Buyer_Followups', buyer_id='106', kind='refund', description='Personal Order',
+            status='pending', amount=None)
+
+    repo.mutate(setup)
+    app = FastAPI()
+    app.include_router(create_router(repo, lambda: None))
+    client = TestClient(app)
+    url = '/api/packing-workspace/buyers'
+    buyers = client.get(url, params={'view': 'refunds', 'group_refunds': 'true', 'search': 'Sarah'}).json()['buyers']
+    assert [(row['refund_group'], row['refund_total'], row['refund_amounts_pending']) for row in buyers] == [
+        ('urgent', 217.80, 0), ('other', None, 1),
+    ]
+    details = client.get(url+'/106/refunds').json()['refunds']
+    assert all(row['in_overview'] and row['deletable'] for row in details)
+    assert not details[0]['editable']
+
+
+def test_delete_queued_refund_releases_reserved_quantity_and_keeps_payment_records(tmp_path):
+    from uuid import uuid4
+
+    import pytest
+
+    from backend.packing_actions import PackingRefund, RefundEdits, queue_packing_refund, save_refund_lines
+    from backend.store import Repository
+
+    repo = Repository(tmp_path, demo=True)
+    item = repo.snapshot()['Items'][1]
+    buyer_id = item['buyer_id']
+    repo.mutate(lambda db: queue_packing_refund(db, buyer_id, item['id'], PackingRefund(quantity=1)))
+    row, = repo.snapshot()['Buyer_Followups']
+    edits = RefundEdits(request_id=uuid4(), lines=[{'id': row['id'], 'revision': row['revision'], 'delete': True}])
+    for _ in range(2):
+        repo.mutate(lambda db: save_refund_lines(db, buyer_id, edits))
+    saved = repo.snapshot()
+    assert saved['Buyer_Followups'][0]['dismissed']
+    assert saved['Items'][1]['allocations']['pending_refund'] == 0
+    assert saved['Items'][1]['allocations']['pending'] == 1
+
+    def record_payment(db):
+        return add(db, 'Refunds', buyer_id=buyer_id, refund_status='partial', confirmed_amount=3)
+
+    paid = repo.mutate(record_payment)
+    edits = RefundEdits(request_id=uuid4(), lines=[{'id': paid['id'], 'revision': paid['revision'], 'delete': True}])
+    with pytest.raises(ValueError, match='recorded payment'):
+        repo.mutate(lambda db: save_refund_lines(db, buyer_id, edits))
