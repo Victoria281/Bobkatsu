@@ -229,6 +229,7 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
  await expect(acrylic.getByLabel('Total refund cost')).toHaveValue('');
  await acrylic.getByLabel('Urgent').check();
  await photocard.getByLabel('Workflow status').selectOption('vinny_to_check');
+ await photocard.getByLabel('Total refund cost').fill('12');
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
  await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'Refunds'}).click();
@@ -242,6 +243,23 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
  await expect(groups.nth(0).locator('summary').getByText('1 item · Amount pending',{exact:true})).toBeVisible();
  await groups.nth(1).locator('.pw-refund-row summary').filter({hasText:'Mika Wong'}).click();
  await expect(groups.nth(1).getByText('Photocard set',{exact:true})).toBeVisible();
+ const photoRequest=page.locator('.pw-refund-items article').filter({hasText:'Photocard set'});
+ page.once('dialog',dialog=>dialog.accept());
+ await photoRequest.getByRole('button',{name:'Refund done'}).click();
+ await expect(photoRequest).toHaveCount(0);
+ const standRequest=page.locator('.pw-refund-items article').filter({hasText:'Acrylic stand'});
+ page.once('dialog',dialog=>dialog.accept());
+ await standRequest.getByRole('button',{name:'Delete refund'}).click();
+ await expect(standRequest).toHaveCount(0);
+
+ await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'Buyers'}).click();
+ await page.getByRole('button',{name:/Mika Wong/}).click();
+ await page.getByRole('checkbox',{name:/thaibookfair/i}).check();
+ await page.getByRole('button',{name:'Load 1 order'}).click();
+ await expect(stand.getByText('3 pending',{exact:true})).toBeVisible();
+ await expect(stand.getByText(/Refund pending/)).toHaveCount(0);
+ await expect(cards.getByText('No quantity left to pack')).toBeVisible();
+
 });
 
 test('manually added refunds can be deleted and a sent buyer stays in Saturday MMU',async({page})=>{

@@ -335,6 +335,23 @@ def delete_refund(db, row):
     if reserved and row.get('status') in ('pending', 'in_progress', 'open'):
         item = get(db, 'Items', row['packing_refund_item'])
         transition(db, item, 'pending', reserved, from_status='pending_refund', notes='Refund request deleted')
+    elif row.get('item_id') and row.get('refund_status') == 'pending':
+        item = get(db, 'Items', row['item_id'])
+        if item.get('buyer_id') != row['buyer_id']:
+            raise ValueError('The linked refund item does not belong to this buyer.')
+        # A legacy refund has no per-request reservation. Keep quantities claimed by other requests.
+        pending = item['allocations'].get('pending_refund', 0)
+        other_legacy = sum(other.get('refund_quantity') or 0 for other in db['Refunds']
+                           if other['id'] != row['id'] and other.get('item_id') == item['id']
+                           and other.get('refund_status') in ('pending', 'partial')
+                           and not other.get('dismissed') and not other.get('ignored'))
+        other_reserved = sum(other.get('packing_refund_reserved') or 0 for other in db['Buyer_Followups']
+                             if other.get('packing_refund_item') == item['id']
+                             and other.get('status') in ('pending', 'in_progress', 'open')
+                             and not other.get('dismissed') and not other.get('ignored'))
+        release = min(row.get('refund_quantity') or 0, max(0, pending - other_legacy - other_reserved))
+        if release:
+            transition(db, item, 'pending', release, from_status='pending_refund', notes='Refund request deleted')
     row['dismissed'] = True
 
 
@@ -432,7 +449,7 @@ def transition_refund(db, buyer_id, key, state):
         if row.get('packing_refund_outcome') == state:
             return row
         raise ValueError('This refund has already been closed.')
-    if state == 'settled' and row.get('packing_refund_item') and row.get('amount') is None:
+    if state == 'settled' and not legacy and row.get('amount') is None:
         raise ValueError('Enter the total refund cost in the buyer’s Refunds tab before settling.')
     reserved = row.get('packing_refund_reserved', 0)
     if row.get('packing_refund_item') and not reserved and state != 'rejected':

@@ -257,3 +257,21 @@ def test_delete_queued_refund_releases_reserved_quantity_and_keeps_payment_recor
     edits = RefundEdits(request_id=uuid4(), lines=[{'id': paid['id'], 'revision': paid['revision'], 'delete': True}])
     with pytest.raises(ValueError, match='recorded payment'):
         repo.mutate(lambda db: save_refund_lines(db, buyer_id, edits))
+
+
+def test_deleting_legacy_linked_refund_releases_only_its_pending_quantity():
+    from backend.fixtures import seed
+    from backend.packing_actions import delete_refund
+
+    db = seed()
+    refund, = db['Refunds']
+    item = next(item for item in db['Items'] if item['id'] == refund['item_id'])
+    another = add(db, 'Refunds', buyer_id=refund['buyer_id'], item_id=item['id'],
+                  refund_status='pending', refund_quantity=1)
+    assert item['allocations']['pending_refund'] == 1
+    delete_refund(db, refund)
+    assert item['allocations']['pending_refund'] == 1
+    assert refund['dismissed']
+    delete_refund(db, another)
+    assert item['allocations']['pending_refund'] == 0
+    assert another['dismissed']

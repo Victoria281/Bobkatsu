@@ -75,7 +75,27 @@ export function DrivePicture({url}:{url:string}){
 
 export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[];onChanged:()=>Promise<void>}){
  const [busy,setBusy]=useState(''),[error,setError]=useState('');
+ const requests=useRef(new Map<string,string>());
+ const endpoint='/packing-workspace/buyers/'+encodeURIComponent(buyerId)+'/refunds';
  const open=rows.filter(row=>row.in_overview);
+ const runAction=async(row:RefundRow,action:'settled'|'missing_item'|'delete'|'done')=>{
+  if(busy)return;
+  if(action==='delete'&&!window.confirm('Delete this refund request? Any units reserved for it will return to Pending.'))return;
+  if(action==='settled'&&!window.confirm('Mark this refund as paid?'))return;
+  setBusy(row.id);setError('');
+  try{
+   if(action==='delete'||action==='done'){
+    const key=row.id+':'+row.revision+':'+action;
+    const requestId=requests.current.get(key)||crypto.randomUUID();
+    requests.current.set(key,requestId);
+    await api(endpoint,'PUT',{request_id:requestId,lines:[{id:row.id,revision:row.revision,
+     ...(action==='delete'?{delete:true}:{workflow:'done'})}]});
+    requests.current.delete(key);
+   }else await api(endpoint+'/'+encodeURIComponent(row.id),'PATCH',{status:action});
+   await onChanged();
+  }catch(reason){setError(errors(reason))}
+  finally{setBusy('')}
+ };
  return <div className="pw-refund-items">
   {!open.length&&<p className="pw-state">No open refunds.</p>}
   {open.map(row=><article key={row.id}>
@@ -85,12 +105,15 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
    {row.original_currency&&row.original_currency!==row.currency&&<p>{row.original_amount} {row.original_currency}</p>}
    {row.reason&&<p>{refundReasons[row.reason as RefundReason]||row.reason}</p>}
    {row.notes&&<p>{row.notes}</p>}
-   {row.editable&&<div className="pw-actions">{Object.entries({settled:'Settled',missing_item:'Move to missing items',rejected:'Reject'}).map(([status,label])=>
-    <button key={status} className="pw-button" disabled={!!busy} onClick={async()=>{
-     setBusy(row.id);setError('');
-     try{await api('/packing-workspace/buyers/'+encodeURIComponent(buyerId)+'/refunds/'+encodeURIComponent(row.id),'PATCH',{status});await onChanged()}
-     catch(e){setError(errors(e))}finally{setBusy('')}
-    }}>{busy===row.id?'Saving…':label}</button>)}</div>}
+   <div className="pw-actions">
+    {(row.editable||row.workflow!=='done')&&<button className="pw-primary" disabled={!!busy}
+     onClick={()=>void runAction(row,row.editable?'settled':'done')}>Refund done</button>}
+    {row.deletable&&<button className="pw-button" disabled={!!busy}
+     onClick={()=>void runAction(row,'delete')}>Delete refund</button>}
+    {row.editable&&<button className="pw-button" disabled={!!busy}
+     onClick={()=>void runAction(row,'missing_item')}>Move to missing items</button>}
+    {busy===row.id&&<small role="status">Saving…</small>}
+   </div>
   </article>)}
   {error&&<p className="pw-error" role="alert">{error}</p>}
  </div>;
