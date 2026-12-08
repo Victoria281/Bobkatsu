@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Query
@@ -16,6 +17,39 @@ class Body(BaseModel):
 class Sync(Body):
     buyer_ids: list[str] = Field(default_factory=list)
     all_imported: bool = False
+
+
+class UsernameSync(Body):
+    usernames: str = Field(min_length=1, max_length=15000)
+
+
+def resolve_sync_usernames(importer, text):
+    handles = dict.fromkeys(value.lstrip('@').casefold() for value in re.split(r'[\s,;]+', text.strip()) if value)
+    if not handles or len(handles) > 200 or any(not re.fullmatch(r'[a-z0-9_.]{3,64}', value) for value in handles):
+        raise ValueError('Enter 1 to 200 Telegram usernames, separated by spaces, commas or new lines.')
+    matches = {handle: [] for handle in handles}
+    for buyer in importer.buyers():
+        if buyer.get('ignored'):
+            continue
+        names = {(value or '').strip().lstrip('@').casefold()
+                 for value in [buyer.get('username'), *(buyer.get('aliases') or [])]}
+        for handle in names.intersection(matches):
+            matches[handle].append(buyer)
+
+    selected = {}
+    skipped = []
+    for handle, match in matches.items():
+        if len(match) != 1:
+            skipped.append({'handle': handle, 'reason': 'Matches multiple buyers' if match else 'Buyer not found'})
+            continue
+        buyer = match[0]
+        if buyer['excluded_from_import'] or buyer['approval_status'] != 'approved':
+            skipped.append({'handle': handle, 'reason': 'Buyer is excluded or awaiting approval'})
+        elif not buyer.get('telegram_user_id') or buyer['historical_import_status'] != 'imported':
+            skipped.append({'handle': handle, 'reason': 'Complete historical import first'})
+        else:
+            selected.setdefault(buyer['id'], handle)
+    return selected, skipped
 
 
 class Classification(Body):
@@ -124,6 +158,12 @@ def create_router(repository, importer, reader, admin):
     def sync(body: Sync):
         ids = [b['id'] for b in importer.eligible()] if body.all_imported else body.buyer_ids
         return importer.start(ids,job_type='incremental')
+
+    @router.post('/sync/usernames')
+    def sync_usernames(body: UsernameSync):
+        selected, skipped = resolve_sync_usernames(importer, body.usernames)
+        job = importer.start(list(selected), job_type='incremental') if selected else None
+        return {'job': job, 'buyers': selected, 'skipped': skipped}
 
     @router.get('/sync/buyers/{key}')
     def buyer_state(key: str):

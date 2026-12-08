@@ -9,7 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .domain import add, get, now, stable, transition
 from .importer import import_item
-from .packing_actions import (RefundEdits, active_rows, can_delete_refund, packing_capacity, register_actions,
+from .packing_actions import (PackingRefund, RefundEdits, active_rows, can_delete_refund, hash_value, packing_capacity,
+                              queue_packing_refund, register_actions,
                               saturday, save_refund_lines, set_stage, trim_packing_work)
 
 PackingStatus = Literal['packed', 'unable_to_find', 'pending', 'not_secured', 'find_vinny']
@@ -22,6 +23,61 @@ class Strict(BaseModel):
 
 class OrderSelection(Strict):
     order_ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class HashtagRefundLine(PackingRefund):
+    item_id: str = Field(min_length=1, max_length=100)
+
+
+class HashtagRefundBatch(Strict):
+    lines: list[HashtagRefundLine] = Field(min_length=1, max_length=500)
+
+
+def hashtag_orders(db, hashtag):
+    target = hash_value(hashtag)
+    return {row['id']: row for row in visible(db['Master_Bills']) if target and
+            any(hash_value(tag) == target for tag in row.get('hashtags') or [])}
+
+
+def hashtag_refund_buyers(db, hashtag, offset):
+    orders = hashtag_orders(db, hashtag)
+    own_orders = defaultdict(set)
+    items_by_buyer = defaultdict(list)
+    for bill in visible(db['Buyer_Bills']):
+        if bill.get('master_bill_id') in orders:
+            own_orders[bill['buyer_id']].add(bill['master_bill_id'])
+    for item in visible(db['Items']):
+        if item.get('master_bill_id') in orders:
+            own_orders[item['buyer_id']].add(item['master_bill_id'])
+            items_by_buyer[item['buyer_id']].append(item)
+    buyers = sorted((row for row in visible(db['Buyers']) if row['id'] in own_orders),
+                    key=lambda row: ((row.get('display_name') or row.get('username') or '').casefold(), row['id']))
+    results = []
+    for buyer in buyers[offset:offset+40]:
+        key = buyer['id']
+        items = defaultdict(list)
+        for item in selected_items({**db, 'Items': items_by_buyer[key]}, key, own_orders[key]):
+            items[item['order_id']].append(item)
+        results.append({**buyer_info(buyer), 'orders': [
+            {'id': order_id, 'name': orders[order_id]['bill_name'], 'items': items[order_id]}
+            for order_id in sorted(own_orders[key], key=lambda order_id: (orders[order_id]['bill_name'], order_id))
+        ]})
+    return {'buyers': results, 'total': len(buyers)}
+
+
+def queue_hashtag_refunds(db, hashtag, body):
+    orders = hashtag_orders(db, hashtag)
+    if len({line.item_id for line in body.lines}) != len(body.lines):
+        raise ValueError('Select each item only once.')
+    created = 0
+    for line in body.lines:
+        item = get(db, 'Items', line.item_id)
+        order = orders.get(item['master_bill_id'])
+        if not order:
+            raise ValueError('An item no longer belongs to this hashtag. Refresh the list.')
+        reference = next(tag for tag in order['hashtags'] if hash_value(tag) == hash_value(hashtag))
+        created += queue_packing_refund(db, item['buyer_id'], item['id'], line, reference=reference)['created']
+    return {'created': created, 'already_queued': len(body.lines) - created}
 
 
 class Quantities(Strict):
@@ -135,12 +191,16 @@ def legacy_refund_quantities(db, buyer_id):
 
 def selected_items(db, buyer_id, order_ids):
     legacy = legacy_refund_quantities(db, buyer_id)
+    queued = {row['packing_refund_item'] for row in visible(db.get('Buyer_Followups', []))
+              if row.get('buyer_id') == buyer_id and row.get('packing_refund_item')
+              and row.get('status') in ('pending', 'in_progress', 'open')}
     return [{
         'id': item['id'], 'order_id': item['master_bill_id'], 'revision': item['revision'],
         'name': item['item_name'], 'variation': item.get('variation') or '',
         'quantity': item['ordered_quantity'], 'status': item_status(item),
         'pack_quantity': max(0, available(item) - legacy[item['id']]),
         'refund_pending_quantity': item['allocations'].get('pending_refund', 0) + legacy[item['id']],
+        'refund_queued': item['id'] in queued,
         'quantities': trim_packing_work(item, max(0, available(item) - legacy[item['id']])),
         'drive_url': (f"https://drive.google.com/open?id={item['tracker_drive_photo_id']}"
                       if item.get('tracker_drive_photo_id') and item['tracker_drive_photo_id'].replace('-', '').replace('_', '').isalnum()
@@ -372,6 +432,15 @@ def create_router(repo, admin):
         ordered = sorted(tags.items())
         return {'hashtags': [{'id': key, 'name': name} for key, name in ordered[offset:offset+60]],
                 'total': len(tags)}
+
+    @router.get('/hashtag-refunds')
+    def hashtag_refunds(hashtag: str = Query(min_length=1, max_length=100), offset: int = Query(0, ge=0)):
+        db = repo.read_tables('Master_Bills', 'Buyer_Bills', 'Buyers', 'Items', 'Buyer_Followups')
+        return hashtag_refund_buyers(db, hashtag, offset)
+
+    @router.post('/hashtag-refunds')
+    def send_hashtag_refunds(body: HashtagRefundBatch, hashtag: str = Query(min_length=1, max_length=100)):
+        return repo.mutate(lambda db: queue_hashtag_refunds(db, hashtag, body))
 
     @router.get('/buyers')
     def buyers(search: str = Query('', max_length=100), offset: int = Query(0, ge=0),

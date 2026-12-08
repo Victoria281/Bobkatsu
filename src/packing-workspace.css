@@ -125,3 +125,14 @@ body{margin:0;background:#171212}
 .pw-send-refund{justify-self:end;margin-top:4px}
 .pw-refund-pending{color:#f5ba87}
 .pw-refund-done>summary{cursor:pointer;padding:8px 0}
+.pw-batch{padding:clamp(14px,3vw,24px);display:grid;gap:15px}
+.pw-batch h1{font-size:clamp(25px,5vw,39px);font-weight:760;letter-spacing:-.035em}
+.pw-batch .pw-section-head{padding:0}
+.pw-batch-buyer{border-top:1px solid #513a37;padding-top:12px;display:grid;gap:8px}
+.pw-batch-buyer h3 small,.pw-batch-item small{color:#beaaa6;font-weight:400}
+.pw-batch-order,.pw-batch-item,.pw-batch-item label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pw-batch-order,.pw-batch-item{justify-content:space-between;padding:7px 0}
+.pw-batch-item label:first-child{flex:1}
+.pw-batch-item input[type=number]{width:74px}
+.pw-batch-submit{border-top:1px solid #513a37;padding-top:10px}
+.pw-batch-results{margin:0;padding-left:20px}

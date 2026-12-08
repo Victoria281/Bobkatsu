@@ -261,3 +261,29 @@ def test_metadata_migration_is_additive_and_never_scans(system):
     assert migrate(repo)==0
     assert repo.snapshot()==before
     assert not repo.jobs()
+
+
+def test_pasted_usernames_resolve_aliases_and_skip_ineligible_buyers():
+    from types import SimpleNamespace
+
+    from backend.sync_routes import resolve_sync_usernames
+
+    def buyer(key, username, aliases=(), **fields):
+        return {'id': key, 'username': username, 'aliases': aliases, 'approval_status': 'approved',
+                'excluded_from_import': False, 'telegram_user_id': key, 'historical_import_status': 'imported',
+                **fields}
+
+    buyers = [
+        buyer('1', 'recent_one', ['OLD_ONE', 'shared']),
+        buyer('2', 'second', ['shared'], excluded_from_import=True),
+        buyer('3', 'new_buyer', historical_import_status='not_imported'),
+    ]
+    importer = SimpleNamespace(buyers=lambda: buyers)
+    selected, skipped = resolve_sync_usernames(importer, '@RECENT_ONE, old_one\nshared second new_buyer missing')
+    assert selected == {'1': 'recent_one'}
+    assert {row['handle']: row['reason'] for row in skipped} == {
+        'shared': 'Matches multiple buyers',
+        'second': 'Buyer is excluded or awaiting approval',
+        'new_buyer': 'Complete historical import first',
+        'missing': 'Buyer not found',
+    }

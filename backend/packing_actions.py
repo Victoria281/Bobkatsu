@@ -107,7 +107,7 @@ class PackingRefund(Body):
     quantity: int = Field(ge=1, le=1_000_000)
 
 
-def queue_packing_refund(db, buyer_id, item_id, body):
+def queue_packing_refund(db, buyer_id, item_id, body, *, reference=None):
     from .buyer_workflows import save_followup
 
     buyer = get(db, 'Buyers', buyer_id)
@@ -131,7 +131,7 @@ def queue_packing_refund(db, buyer_id, item_id, body):
     order = get(db, 'Master_Bills', item['master_bill_id'])
     row = save_followup(db, buyer, {
         'description': item['item_name'], 'kind': 'refund', 'item_ids': [item_id],
-        'reference': (order.get('hashtags') or [''])[0], 'whole_order': False, 'amount': None, 'notes': '',
+        'reference': reference or (order.get('hashtags') or [''])[0], 'whole_order': False, 'amount': None, 'notes': '',
         'item_quantities': [{'item_id': item_id, 'quantity': body.quantity}],
     })
     reserve_refund_quantity(db, item, body.quantity)

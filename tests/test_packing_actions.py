@@ -275,3 +275,21 @@ def test_deleting_legacy_linked_refund_releases_only_its_pending_quantity():
     delete_refund(db, another)
     assert item['allocations']['pending_refund'] == 0
     assert another['dismissed']
+
+
+def test_hashtag_refund_batch_rolls_back_if_an_item_is_outside_the_hashtag(tmp_path):
+    import pytest
+
+    from backend.packing_workspace import HashtagRefundBatch, queue_hashtag_refunds
+    from backend.store import Repository
+
+    repo = Repository(tmp_path, demo=True)
+    db = repo.snapshot()
+    matching = next(item for item in db['Items'] if item['master_bill_id'] == 'b1')
+    unrelated = next(item for item in db['Items'] if item['master_bill_id'] != 'b1')
+    batch = HashtagRefundBatch(lines=[
+        {'item_id': matching['id'], 'quantity': 1}, {'item_id': unrelated['id'], 'quantity': 1},
+    ])
+    with pytest.raises(ValueError, match='no longer belongs'):
+        repo.mutate(lambda data: queue_hashtag_refunds(data, '#ThaiBookFair', batch))
+    assert repo.snapshot() == db

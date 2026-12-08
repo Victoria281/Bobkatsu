@@ -4,14 +4,15 @@ import {api} from './model';
 import './packing-workspace.css';
 import {DrivePicture,MmuQueue,RefundBuyerRow,WorkspaceModal,packingStages,type PackingStage,type RefundGroup} from './PackingExtras';
 import {BuyerRefunds} from './BuyerRefunds';
+import {BillingSync,HashtagRefunds} from './WorkspaceBatches';
 
 const statuses={
  packed:'Packed',unable_to_find:'Unable to find',pending:'Pending',not_secured:'Not secured',find_vinny:'Find Vinny',
 };
 type Status=keyof typeof statuses;
 type Buyer={id:string;display_name:string;username:string;count?:number;refund_total?:number|null;refund_amounts_pending?:number;refund_group?:RefundGroup;follow_up?:boolean};
-type Tab='buyers'|'hashtags'|'missing'|'refunds';
-const tabs:Record<Tab,string>={buyers:'Buyers',hashtags:'Hashtags',missing:'Missing items',refunds:'Refunds'};
+type Tab='buyers'|'hashtags'|'missing'|'refunds'|'hashtag_refunds'|'billing_sync';
+const tabs:Record<Tab,string>={buyers:'Buyers',hashtags:'Hashtags',missing:'Missing items',refunds:'Refunds',hashtag_refunds:'Hashtag refunds',billing_sync:'Billing sync'};
 type Order={id:string;name:string;hashtags:string[];done:boolean;spreadsheet_url:string};
 type Quantities=Partial<Record<Exclude<Status,"pending">,number>>;
 const quantityStatuses=["packed","unable_to_find","find_vinny","not_secured"] as const;
@@ -35,15 +36,16 @@ export function PackingWorkspace(){
  const [hashtags,setHashtags]=useState<{id:string;name:string}[]>([]);
  const refundGroup=(group:RefundGroup)=>buyers.filter(entry=>entry.refund_group===group).map(entry=>
   <RefundBuyerRow key={entry.id} buyer={entry} onOpen={()=>setBuyer(entry)} onChanged={()=>setRefreshCount(value=>value+1)}/>);
+ const [billingOpened,setBillingOpened]=useState(false);
  const showingTags=tab==='hashtags'&&!hashtag;
- const pickTab=(next:Tab)=>{setTab(next);setBuyer(null);setHashtag('');setSearch('');setOffset(0)};
+ const pickTab=(next:Tab)=>{if(next==='billing_sync')setBillingOpened(true);setTab(next);setBuyer(null);setHashtag('');setSearch('');setOffset(0)};
  useEffect(()=>{
   let active=true;
   api('/auth/session').then(()=>{if(active)setAuth(true)}).catch(()=>{if(active)setAuth(false)});
   return()=>{active=false};
  },[]);
  useEffect(()=>{
-  if(!auth||buyer)return;
+  if(!auth||buyer||tab==='hashtag_refunds'||tab==='billing_sync')return;
   let active=true;
   setLoading(true);setError('');
   const timer=window.setTimeout(()=>{
@@ -67,12 +69,14 @@ export function PackingWorkspace(){
   <main className="pw-main">
    {auth&&<nav className="pw-tabs" aria-label="Workspace sections">{(Object.keys(tabs) as Tab[]).map(value=>
     <button type="button" key={value} className={tab===value?'active':''} aria-pressed={tab===value} onClick={()=>pickTab(value)}>{tabs[value]}</button>)}</nav>}
+   {auth&&billingOpened&&<div hidden={tab!=='billing_sync'}><BillingSync/></div>}
    {auth===null?<p role="status" className="pw-state">Checking session…</p>:!auth?
     <section className="pw-card pw-login"><h1>Order workspace</h1><form onSubmit={async event=>{
      event.preventDefault();setBusy(true);setError('');
      try{await api('/auth/login','POST',{password});setAuth(true);setPassword('')}catch(reason){setError(errorText(reason))}finally{setBusy(false)}
     }}><label>Admin password<input type="password" autoComplete="current-password" value={password} onChange={event=>setPassword(event.target.value)} required/></label>
      <button className="pw-primary" disabled={busy}>{busy?'Signing in…':'Sign in'}</button></form></section>
+    :tab==='billing_sync'?null:tab==='hashtag_refunds'?<HashtagRefunds/>
     :buyer?<BuyerOrders key={buyer.id} buyer={buyer} workspace={workspace} initialQuery={hashtag} startOnRefunds={tab==='refunds'} returnLabel={hashtag||tabs[tab]} onBack={()=>setBuyer(null)}/>
     :<>
      {tab==='buyers'&&!hashtag&&<MmuQueue onOpen={setBuyer}/>}
