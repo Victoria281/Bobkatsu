@@ -339,7 +339,53 @@ test('billing sync resolves pasted usernames and reports skipped buyers',async({
  await page.getByLabel('Telegram usernames').fill('@QYE1DHDS, oldalyssa\nmissing_fixture\n@peachykai');
  await page.getByRole('button',{name:'Sync new billing messages'}).click();
  await expect(page.getByRole('status')).toHaveText('Billing sync completed · 1 buyer synced');
- await expect(page.getByText('@qye1dhds · completed',{exact:true})).toBeVisible();
+ await expect(page.locator('.pw-sync-cards article').filter({hasText:'@qye1dhds'})).toContainText('Done');
  await expect(page.getByText('@missing_fixture · Buyer not found',{exact:true})).toBeVisible();
  await expect(page.getByText('@peachykai · Complete historical import first',{exact:true})).toBeVisible();
+});
+
+test('billing sync shows progress cards and submits hashtag and item edits together',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const fixture={orders:[{id:'known',revision:1,name:'#CF23',hashtag:'#CF23',spreadsheet_url:''},
+  {id:'unknown',revision:1,name:'Order',hashtag:'',spreadsheet_url:''}],
+  bills:[{id:'order',revision:1,buyer_id:'101',order_id:'unknown',
+   items:[{id:'item',revision:1,name:'Charm',quantity:1,cost:3,currency:'SGD'}]}]};
+ let finish=false;
+ const job=(done:boolean)=>({id:'batch',job_status:done?'completed':'running',current_buyer_id:'101',
+  buyer_status:{'101':done?'completed':'queued'},completed_buyers:done?['101']:[]});
+ await page.route('**/api/sync/usernames',route=>route.fulfill({json:{job:job(false),buyers:{'101':'buyer_one'},skipped:[]}}));
+ await page.route('**/api/imports/batch',route=>route.fulfill({json:job(finish)}));
+ await page.route('**/api/sync/billing-review/batch',async route=>{
+  if(route.request().method()==='PUT'){
+   const edits=route.request().postDataJSON().edits;
+   expect(edits.map((edit:{action:string})=>edit.action)).toEqual(['hashtag','delete','item','assign']);
+   expect(edits[3]).toMatchObject({hashtag:'#Created',create:true});
+   await route.fulfill({json:{...fixture,bills:[]}});
+  }else await route.fulfill({json:fixture});
+ });
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await page.getByRole('button',{name:'Billing sync',exact:true}).click();
+ await page.getByLabel('Telegram usernames').fill('@buyer_one');
+ const start=page.getByRole('button',{name:'Sync new billing messages'});
+ await start.click();
+ const card=page.locator('.pw-sync-cards article');
+ await expect(card).toContainText('Scraping…');
+ await expect(start).toBeDisabled();
+ finish=true;
+ await expect(card).toContainText('Done');
+ await expect(start).toBeEnabled();
+ const review=page.getByRole('region',{name:'Billing review'});
+ await review.getByRole('button',{name:'Edit #CF23'}).click();
+ await review.getByLabel('Spreadsheet link').fill('https://docs.google.com/spreadsheets/d/example/edit');
+ await review.getByRole('button',{name:'Delete item'}).click();
+ await review.getByRole('button',{name:'Add item'}).click();
+ await review.getByLabel('Item name').fill('Missed badge');
+ await review.getByLabel('Total cost').fill('8.50');
+ await review.getByRole('button',{name:'Create new'}).click();
+ await review.getByLabel('New hashtag',{exact:true}).fill('#Created');
+ await review.getByRole('button',{name:'Save review to Google Sheets'}).click();
+ await expect(review.getByRole('status')).toHaveText('Review saved.');
+ expect(await page.locator('body').evaluate(element=>element.scrollWidth)).toBeLessThanOrEqual(390);
 });

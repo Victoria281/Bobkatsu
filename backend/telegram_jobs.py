@@ -254,8 +254,10 @@ class ManualJobs:
                 source = next((r for r in db['Source_Messages'] if r['id']==stable(buyer['telegram_user_id'],message.id)), None)
                 if source:
                     source.update(edited_at=message.edit_date.isoformat() if getattr(message,'edit_date',None) else None,
-                                  last_reconciled_at=now(), import_job_id=key)
+                                  last_reconciled_at=now())
                 if result == 'imported':
+                    if source:
+                        source.update(import_job_id=key, billing_import_job_id=key)
                     counts['relevant_messages'] += 1
                     updated['last_new_message_imported_at'] = now()
                     if source and source['message_type'] in ('billing','packing'):

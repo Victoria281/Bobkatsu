@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from .billing_review import BillingEdits, apply_review, project_review
 from .domain import add, get, now, review, stable, uid
 
 
@@ -164,6 +165,25 @@ def create_router(repository, importer, reader, admin):
         selected, skipped = resolve_sync_usernames(importer, body.usernames)
         job = importer.start(list(selected), job_type='incremental') if selected else None
         return {'job': job, 'buyers': selected, 'skipped': skipped}
+
+    def review_job(key):
+        job = repository.job(key)
+        if not job or job.get('job_type') != 'incremental':
+            raise ValueError('Billing sync batch not found.')
+        if job.get('job_status') in ('running', 'pending'):
+            raise ValueError('Wait for billing sync to finish before reviewing the batch.')
+        return job
+
+    @router.get('/sync/billing-review/{key}')
+    def billing_review(key: str):
+        job = review_job(key)
+        db = repository.read_tables('Source_Messages', 'Master_Bills', 'Buyer_Bills', 'Items')
+        return project_review(db, job)
+
+    @router.put('/sync/billing-review/{key}')
+    def save_billing_review(key: str, body: BillingEdits):
+        job = review_job(key)
+        return repository.mutate(lambda db: apply_review(db, job, body))
 
     @router.get('/sync/buyers/{key}')
     def buyer_state(key: str):

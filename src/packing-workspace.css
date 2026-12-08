@@ -136,3 +136,10 @@ body{margin:0;background:#171212}
 .pw-batch-item input[type=number]{width:74px}
 .pw-batch-submit{border-top:1px solid #513a37;padding-top:10px}
 .pw-batch-results{margin:0;padding-left:20px}
+.pw-billing-workspace,.pw-review-bill{display:grid;gap:14px}
+.pw-review-bill{padding:13px;border:1px solid #513a37;border-radius:12px}
+.pw-review-row{padding:9px 10px;border-radius:9px;background:#291f1e;overflow-wrap:anywhere}
+.pw-sync-cards{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}
+.pw-sync-cards:empty{display:none}
+.pw-sync-cards article{display:flex;justify-content:space-between;gap:8px}
+.pw-review-add{justify-self:start}

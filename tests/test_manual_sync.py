@@ -287,3 +287,59 @@ def test_pasted_usernames_resolve_aliases_and_skip_ineligible_buyers():
         'new_buyer': 'Complete historical import first',
         'missing': 'Buyer not found',
     }
+
+
+def test_billing_review_saves_batch_edits_and_reassigns_undetected_order(tmp_path):
+    from uuid import uuid4
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.importer import ingest
+    from backend.store import Repository
+    from backend.sync_routes import create_router
+
+    repo = Repository(tmp_path, demo=True)
+    job = {'id': 'review-fixture', 'job_type': 'incremental', 'job_status': 'completed', 'buyer_ids': ['101', '102']}
+    repo.job(job['id'], job)
+
+    def seed_messages(db):
+        ingest(db, '101', 22331, 'Thank you for your order!\n#CF23\nAcrylic badge × 2 — $12\nTotal: $12')
+        ingest(db, '102', 22332, 'Thank you for your order!\nUnidentified charm × 2 — $12\nTotal: $12')
+        for row in db['Source_Messages']:
+            if row['telegram_message_id'] in (22331, 22332):
+                row['billing_import_job_id'] = job['id']
+
+    repo.mutate(seed_messages)
+    app = FastAPI()
+    app.include_router(create_router(repo, None, None, lambda: None))
+    client = TestClient(app)
+    endpoint = '/api/sync/billing-review/'+job['id']
+    review = client.get(endpoint).json()
+    tagged, undetected = review['orders']
+    assert tagged['hashtag'] == '#CF23' and not undetected['hashtag']
+    first, second = review['bills']
+    item, = second['items']
+    changes = {'request_id': str(uuid4()), 'edits': [
+        {'action': 'hashtag', 'id': tagged['id'], 'revision': tagged['revision'], 'hashtag': '#CF23',
+         'spreadsheet_url': 'https://docs.google.com/spreadsheets/d/example/edit'},
+        {'action': 'hashtag', 'hashtag': '#Additional'},
+        {'action': 'item', 'bill_id': second['id'], 'id': item['id'], 'revision': item['revision'],
+         'name': 'Corrected charm', 'quantity': 3, 'cost': '18'},
+        {'action': 'item', 'bill_id': first['id'], 'name': 'Missed item', 'quantity': 1, 'cost': '5'},
+        {'action': 'delete', 'bill_id': first['id'], 'id': first['items'][0]['id'], 'revision': first['items'][0]['revision']},
+        {'action': 'assign', 'bill_id': second['id'], 'revision': second['revision'],
+         'hashtag': '#NewOrder', 'create': True},
+    ]}
+    first_save = client.put(endpoint, json=changes)
+    assert first_save.status_code == 200, first_save.text
+    saved = first_save.json()
+    assert client.put(endpoint, json=changes).json() == saved
+    assert client.get(endpoint).json() == saved
+    tag_by_id = {row['id']: row for row in saved['orders']}
+    result = {row['buyer_id']: row for row in saved['bills']}
+    assert tag_by_id[result['102']['order_id']]['hashtag'] == '#NewOrder'
+    assert any(row['hashtag'] == '#Additional' and not row['spreadsheet_url'] for row in saved['orders'])
+    assert result['102']['items'][0]['quantity'] == 3
+    assert result['102']['items'][0]['cost'] == 18
+    assert [row['name'] for row in result['101']['items']] == ['Missed item']

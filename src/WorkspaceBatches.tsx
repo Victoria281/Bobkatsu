@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {Plus,Search} from 'lucide-react';
 import {api} from './model';
+import {BillingReview} from './BillingReview';
 import {WorkspaceModal} from './PackingExtras';
 
 type RefundItem={id:string;name:string;variation:string;quantity:number;pack_quantity:number;refund_pending_quantity:number;refund_queued:boolean};
@@ -113,7 +114,7 @@ export function HashtagRefunds(){
  </>;
 }
 
-type SyncJob={id:string;job_status:string;buyer_status:Record<string,string>;error_summary?:string;completed_buyers:string[]};
+type SyncJob={id:string;job_status:string;buyer_status:Record<string,string>;current_buyer_id?:string;error_summary?:string;completed_buyers:string[]};
 type Skipped={handle:string;reason:string};
 const running=(job:SyncJob|null)=>job?.job_status==='running'||job?.job_status==='pending';
 const label=(value:string)=>value.replaceAll('_',' ');
@@ -145,7 +146,10 @@ export function BillingSync(){
   return()=>{active=false;window.clearTimeout(timer)};
  },[jobId,isRunning]);
 
- return <section className="pw-card pw-batch">
+ const preview=busy?[...new Set(text.trim().split(/[\s,;]+/).map(value=>value.replace(/^@/,'').toLowerCase()).filter(Boolean))]:[];
+ const showReview=job?.job_status==='completed'||job?.job_status==='completed_with_errors';
+
+ return <div className="pw-billing-workspace"><section className="pw-card pw-batch">
   <h1>Billing sync</h1>
   <form className="pw-stack" onSubmit={async event=>{
    event.preventDefault();
@@ -163,10 +167,19 @@ export function BillingSync(){
    <button className="pw-primary" disabled={busy||isRunning||!text.trim()}>{busy?'Starting sync…':'Sync new billing messages'}</button>
   </form>
   {job&&<p role="status">Billing sync {label(job.job_status)} · {completed} {completed===1?'buyer':'buyers'} synced</p>}
-  {!!Object.keys(buyers).length&&<ul className="pw-batch-results">{Object.entries(buyers).map(([id,handle])=>
-   <li key={id}>@{handle} · {label(job?.buyer_status?.[id]||'queued')}</li>)}</ul>}
+  <div className="pw-sync-cards" aria-live="polite">
+   {preview.map(handle=><article className="pw-review-row" key={handle}><strong>@{handle}</strong><span>Scraping…</span></article>)}
+   {!busy&&Object.entries(buyers).map(([id,handle])=>{
+    const state=job?.buyer_status?.[id]||'queued';
+    const status=state==='completed'?'Done':isRunning&&job?.current_buyer_id===id&&state==='queued'?'Scraping…':
+     state==='queued'&&isRunning?'Queued':state==='queued'?'Skipped':label(state);
+    return <article className="pw-review-row" key={id}><strong>@{handle}</strong><span>{status}</span></article>;
+   })}
+  </div>
   {!!skipped.length&&<div><h3>Skipped usernames</h3><ul className="pw-batch-results">{skipped.map(entry=>
    <li key={entry.handle}>@{entry.handle} · {entry.reason}</li>)}</ul></div>}
   {(error||job?.error_summary)&&<p role="alert" className="pw-error">{error||job?.error_summary}</p>}
- </section>;
+ </section>
+ {showReview&&jobId&&<BillingReview key={jobId} jobId={jobId} handles={buyers}/>}
+ </div>;
 }
