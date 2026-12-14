@@ -165,3 +165,5 @@ body{margin:0;background:#171212}
 .pw-other-refund-buyer{display:grid;grid-template-columns:32px minmax(0,1fr);border-top:1px solid #3b2c2b}
 .pw-other-refund-buyer>input{margin:15px auto 0;align-self:start}
 .pw-other-refund-buyer .pw-refund-row{border-top:0}
+.pw-refund-conflict{display:grid;gap:5px;padding:9px 12px;border-top:1px solid #493532;overflow-wrap:anywhere}
+.pw-refund-conflict p{font-size:13px}

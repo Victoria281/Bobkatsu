@@ -593,3 +593,36 @@ test('negative refund lines offset a buyer’s refund total',async({page})=>{
  await buyer.click();
  await expect(group.locator('article').filter({hasText:'Offset from other order'})).toContainText('-$7.50');
 });
+
+test('a stale refund draft can be reviewed and saved without losing newer fields',async({page})=>{
+ await page.goto('/buyers/104/refunds');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ const refunds=page.getByRole('region',{name:'Buyer refunds'});
+ await refunds.getByRole('button',{name:'Add item',exact:true}).click();
+ const draft=refunds.getByRole('group',{name:'Refund item',exact:true});
+ await draft.getByLabel('Item name').fill('Conflict test item');
+ await draft.getByLabel('Total refund cost').fill('20');
+ await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
+ await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
+ const line=refunds.getByRole('group',{name:'Conflict test item',exact:true});
+ await line.getByLabel('Total refund cost').fill('18');
+ const session=await (await page.request.get('/api/auth/session')).json();
+ const endpoint='/api/packing-workspace/buyers/104/refunds';
+ const latest=(await (await page.request.get(endpoint)).json()).refunds.find((row:{description:string})=>row.description==='Conflict test item');
+ const changed=await page.request.put(endpoint,{headers:{'X-CSRF-Token':session.csrf},data:{
+  request_id:crypto.randomUUID(),lines:[{id:latest.id,revision:latest.revision,notes:'New note from another tab'}],
+ }});
+ expect(changed.ok(),await changed.text()).toBe(true);
+
+ await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
+ const review=refunds.getByRole('region',{name:'Review refund changes'});
+ await expect(review.getByText(/Saved: SGD 20.*Your draft: SGD 18/)).toBeVisible();
+ await expect(refunds.getByRole('button',{name:'Save to Google Sheets'})).toBeDisabled();
+ await review.getByRole('button',{name:'Keep my edits'}).click();
+ await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
+ await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
+ await expect(line.getByLabel('Total refund cost')).toHaveValue('18');
+ await line.locator('summary').click();
+ await expect(line.getByLabel('Note')).toHaveValue('New note from another tab');
+});

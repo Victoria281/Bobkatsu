@@ -393,9 +393,10 @@ def save_refund_lines(db, buyer_id, body):
         if row:
             if row.get('buyer_id') == buyer_id and row.get('refund_edit_request') == request_id:
                 continue
-            if (row.get('buyer_id') != buyer_id or row.get('dismissed') or row.get('ignored')
-                    or (line.id in followups and row.get('kind') != 'refund')):
+            if row.get('buyer_id') != buyer_id or (line.id in followups and row.get('kind') != 'refund'):
                 raise ValueError('Refund does not belong to this buyer.')
+            if row.get('dismissed') or row.get('ignored'):
+                raise HTTPException(409, 'A refund is no longer available. Your draft is still saved locally.')
             if row['revision'] != line.revision:
                 raise HTTPException(409, 'A refund changed after this draft was opened. Your draft is still saved locally.')
             if line.delete:

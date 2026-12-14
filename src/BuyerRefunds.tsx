@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {Plus} from 'lucide-react';
-import {api} from './model';
+import {api,ApiError} from './model';
 import {refundReasons,refundWorkflow,type RefundReason,type RefundRow,type RefundWorkflow} from './PackingExtras';
 
 type Order={id:string;name:string;hashtags:string[]};
@@ -13,6 +13,27 @@ type Draft={request_id:string;lines:Line[]};
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 const newDraft=(lines:Line[]=[]):Draft=>({request_id:crypto.randomUUID(),lines});
 const emptyFields:Fields={name:'',hashtag:'',quantity:'1',notes:'',reason:'cannot_find',cost:{amount:'',currency:'SGD',rate:null},workflow:'none',urgent:false,item_id:null};
+
+function savedRefundFields(row:RefundRow):Fields{
+ return {
+  name:row.description,hashtag:row.reference,quantity:String(row.quantity),notes:row.notes||'',
+  reason:row.reason&&Object.hasOwn(refundReasons,row.reason)?row.reason as RefundReason:undefined,
+  workflow:row.workflow,urgent:row.urgent,item_id:null,
+  cost:{amount:String((row.legacy?row.amount:row.original_amount??row.amount)??''),
+   currency:row.legacy?row.currency:row.original_currency||row.currency,rate:row.rate??null},
+ };
+}
+const reviewFields=['name','hashtag','quantity','cost','reason','notes','workflow','urgent'] as const;
+const reviewLabels={name:'Item name',hashtag:'Hashtag',quantity:'Quantity',cost:'Refund cost',reason:'Reason',notes:'Note',workflow:'Workflow status',urgent:'Urgent'};
+function displayRefundValue(field:typeof reviewFields[number],value:Fields[typeof reviewFields[number]]){
+ if(field==='cost'&&typeof value==='object'&&value){
+  return value.amount===''?'Amount pending':value.currency+' '+value.amount+(value.rate&&value.currency!=='SGD'?' · SGD rate '+value.rate:'');
+ }
+ if(field==='workflow')return refundWorkflow[value as RefundWorkflow];
+ if(field==='reason')return refundReasons[value as RefundReason]||'—';
+ if(typeof value==='boolean')return value?'Yes':'No';
+ return String(value||'—');
+}
 
 const tagKey=(value:string)=>value.trim().toLowerCase().replace(/^#/,'');
 function linkedFields(item:Item,hashtag:string):Partial<Fields>{
@@ -27,9 +48,13 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
  const endpoint='/packing-workspace/buyers/'+encodeURIComponent(buyerId);
  const [rows,setRows]=useState<RefundRow[]|null>(null),[storageKey,setStorageKey]=useState('');
  const [draft,setDraft]=useState(newDraft),[reload,setReload]=useState(0);
+ const [reviewRequired,setReviewRequired]=useState(false),[reviewLoading,setReviewLoading]=useState(false);
+ const [reviewReady,setReviewReady]=useState(false);
  const [showPicker,setShowPicker]=useState(false);
  const [error,setError]=useState(''),[status,setStatus]=useState(''),[saving,setSaving]=useState(false);
  const savingRef=useRef(false),appliedShortcut=useRef(0);
+ const reviewPanel=useRef<HTMLElement>(null);
+ useEffect(()=>{if(reviewRequired)reviewPanel.current?.focus()},[reviewRequired]);
 
  useEffect(()=>{
   let active=true;
@@ -95,9 +120,17 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
   if(value.lines.length)localStorage.setItem(storageKey,JSON.stringify(value));
   else localStorage.removeItem(storageKey);
  };
+ const reviewLatest=async()=>{
+  setReviewLoading(true);setReviewReady(false);
+  try{
+   const result=await api(endpoint+'/refunds');
+   setRows(result.refunds);setReviewReady(true);
+  }catch(reason){setError('Could not load the latest refunds. '+errorText(reason))}
+  finally{setReviewLoading(false)}
+ };
  const save=async(event:React.FormEvent)=>{
   event.preventDefault();
-  if(savingRef.current)return;
+  if(savingRef.current||reviewRequired)return;
   setError('');
   setStatus('');
   try{persist()}catch(reason){setError('Could not save draft on this device. '+errorText(reason));return}
@@ -109,10 +142,36 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
    setDraft(newDraft());
    setStatus('Saved to Google Sheets');
    if(localStorage.getItem(storageKey)===JSON.stringify(draft))localStorage.removeItem(storageKey);
-  }catch(reason){setError(errorText(reason))}
+  }catch(reason){
+   setError(errorText(reason));
+   if(reason instanceof ApiError&&reason.status===409){
+    setReviewRequired(true);
+    await reviewLatest();
+   }
+  }
   finally{savingRef.current=false;setSaving(false)}
  };
 
+ const conflicts=reviewReady?draft.lines.filter(line=>{
+  const row=rows?.find(entry=>entry.id===line.id);
+  return row?row.revision!==line.revision:line.revision!==0;
+ }):[];
+ const resolveConflict=(line:Line,keep:boolean)=>{
+  const row=rows?.find(entry=>entry.id===line.id);
+  if(keep&&(!row||line.delete&&!row.deletable))return;
+  const next=newDraft(keep?draft.lines.map(edit=>{
+   if(edit.id!==line.id)return edit;
+   const {item_id,...fields}=edit;
+   return {...fields,revision:row!.revision};
+  }):draft.lines.filter(edit=>edit.id!==line.id));
+  try{
+   persist(next);setDraft(next);setError('');
+   if(conflicts.length===1){
+    setReviewRequired(false);setReviewReady(false);
+    setStatus(next.lines.length?'Draft updated. Save to Google Sheets when ready.':'Using the latest saved refunds.');
+   }
+  }catch(reason){setError(errorText(reason))}
+ };
  const savedLines=rows?.map(row=>({id:row.id,revision:row.revision}))??[];
  const lines=[...savedLines,...draft.lines.filter(line=>!savedLines.some(row=>row.id===line.id))]
   .filter(line=>!draft.lines.some(edit=>edit.id===line.id&&edit.delete));
@@ -133,11 +192,8 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
  const renderLine=(line:Line)=>{
   const row=rows?.find(entry=>entry.id===line.id);
   const edit=draft.lines.find(entry=>entry.id===line.id);
-  const fields:Fields=row?{
-   name:row.description,hashtag:row.reference,quantity:String(row.quantity),notes:row.notes||'',reason:row.reason&&Object.hasOwn(refundReasons,row.reason)?row.reason as RefundReason:undefined,workflow:row.workflow,urgent:row.urgent,item_id:null,
-   cost:{amount:String((row.legacy?row.amount:row.original_amount??row.amount)??''),currency:row.legacy?row.currency:row.original_currency||row.currency,rate:row.rate??null},...edit,
-  }:{...emptyFields,...edit};
-  return <RefundFields key={line.id} fields={fields} row={row} orders={orders} endpoint={endpoint} disabled={saving}
+  const fields:Fields=row?{...savedRefundFields(row),...edit}:{...emptyFields,...edit};
+  return <RefundFields key={line.id} fields={fields} row={row} orders={orders} endpoint={endpoint} disabled={saving||reviewRequired}
    onChange={fields=>setFields(edit??line,fields)}
    onRemove={!row||row.deletable?()=>{
     if(row&&!window.confirm('Delete this refund request? Save to Google Sheets to apply the deletion.'))return;
@@ -168,16 +224,41 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
    <form className="pw-stack" onSubmit={save}>
     <div className="pw-section-head"><h2>Refunds</h2>
      <div className="pw-actions">
-     <button type="button" className="pw-button" disabled={saving||!orders.length} aria-expanded={showPicker}
+     <button type="button" className="pw-button" disabled={saving||reviewRequired||!orders.length} aria-expanded={showPicker}
       onClick={()=>setShowPicker(value=>!value)}>Select items from orders</button>
-     <button type="button" className="pw-button" onClick={addLine} disabled={saving}><Plus size={15}/> Add item</button>
+     <button type="button" className="pw-button" onClick={addLine} disabled={saving||reviewRequired}><Plus size={15}/> Add item</button>
      </div>
     </div>
-    {showPicker&&<RefundItemPicker orders={orders} endpoint={endpoint} disabled={saving}
+    {showPicker&&<RefundItemPicker orders={orders} endpoint={endpoint} disabled={saving||reviewRequired}
      linked={new Set([...rows.filter(row=>row.workflow!=='done'&&!['cancelled','refunded','completed'].includes(row.status)).flatMap(row=>row.item_ids),...draft.lines.filter(line=>!line.delete).map(line=>line.item_id)])} onAdd={addLinked}/>}
+    {reviewRequired&&<section ref={reviewPanel} tabIndex={-1} className="pw-refund-list pw-stack" aria-label="Review refund changes">
+     <h3>Review refund changes</h3>
+     {reviewLoading?<p role="status">Loading the latest saved refunds…</p>:!reviewReady?
+      <button type="button" className="pw-button" onClick={()=>void reviewLatest()}>Retry loading latest refunds</button>:
+      !conflicts.length?<button type="button" className="pw-button" onClick={()=>{setReviewRequired(false);setReviewReady(false);setError('')}}>
+       Return to draft</button>:
+      <p className="pw-helper">Choose which edits to keep. Google Sheets changes only when you save again.</p>}
+     {conflicts.map(line=>{
+      const current=rows.find(row=>row.id===line.id);
+      const saved=current?savedRefundFields(current):undefined;
+      return <div className="pw-refund-conflict" key={line.id}>
+       <strong>{line.name||current?.description||'Refund item'}</strong>
+       {!current&&<p>This refund was removed from Google Sheets.</p>}
+       {line.delete?<p>Your draft deletes this refund.</p>:reviewFields.filter(field=>field in line).map(field=>
+        <p key={field}>{reviewLabels[field]} · {saved?'Saved: '+displayRefundValue(field,saved[field])+' · ':''}
+         Your draft: {displayRefundValue(field,line[field])}</p>)}
+       <div className="pw-actions">
+        <button type="button" className="pw-button" onClick={()=>resolveConflict(line,false)}>
+         {current?'Use saved version':'Remove draft edit'}</button>
+        {current&&(!line.delete||current.deletable)&&(!line.item_id||current.item_ids.includes(line.item_id))&&
+         <button type="button" className="pw-button" onClick={()=>resolveConflict(line,true)}>Keep my edits</button>}
+       </div>
+      </div>;
+     })}
+    </section>}
     {!lines.length&&<p className="pw-state">No refund items</p>}
     {!!workflowLines.length&&<label className="pw-refund-workflow">Workflow status {activeLines.length?'for active refunds':'for completed refunds'}
-     <select aria-label="Workflow status for all refund items" value={workflow} disabled={saving}
+     <select aria-label="Workflow status for all refund items" value={workflow} disabled={saving||reviewRequired}
       onChange={event=>setWorkflow(event.target.value as RefundWorkflow)}>
       {workflow==='mixed'&&<option value="mixed" disabled>Mixed statuses</option>}
       {Object.entries(refundWorkflow).map(([value,label])=><option key={value} value={value}>{label}</option>)}
@@ -191,7 +272,7 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
       setError('');setStatus('');
       try{persist();setStatus('Draft saved on this device')}catch(reason){setError(errorText(reason))}
      }}>Save locally</button>
-     <button className="pw-primary" disabled={saving||!draft.lines.length}>Save to Google Sheets</button>
+     <button className="pw-primary" disabled={saving||reviewRequired||!draft.lines.length}>Save to Google Sheets</button>
     </div>}
     {(saving||status)&&<p role="status">{saving?'Saving to Google Sheets…':status}</p>}
     {error&&<p className="pw-error" role="alert">{error}</p>}
