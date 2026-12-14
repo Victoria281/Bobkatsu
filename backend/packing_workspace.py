@@ -376,7 +376,7 @@ def refund_rows(db, key):
         item_ids = ([row['item_id']] if row.get('item_id') else []) if is_legacy else row.get('item_ids') or []
         item = items.get(item_ids[0], {}) if item_ids else {}
         bill = bills.get(row.get('buyer_bill_id'), {})
-        order = orders.get(item.get('master_bill_id') or bill.get('master_bill_id'), {})
+        order = orders.get(item.get('master_bill_id') or bill.get('master_bill_id') or row.get('master_bill_id'), {})
         status = row.get('refund_status' if is_legacy else 'status') or ''
         currency = (row.get('currency') or 'SGD') if is_legacy else 'SGD'
         amount = refund_amount(row, is_legacy)
@@ -387,6 +387,7 @@ def refund_rows(db, key):
             'in_overview': refund_in_overview(row, is_legacy),
             'description': row.get('description') or item.get('item_name') or order.get('bill_name') or row.get('reason') or '',
             'reference': row.get('reference', (order.get('hashtags') or [''])[0]) or '',
+            'order_name': order.get('bill_name'),
             'quantity': quantity, 'item_ids': item_ids, 'buyer_bill_id': row.get('buyer_bill_id'),
             'amount': amount, 'currency': currency, 'notes': row.get('notes') or '',
             'original_amount': row.get('original_amount'), 'original_currency': row.get('original_currency'),
@@ -607,8 +608,8 @@ def create_router(repo, admin):
     @router.get('/buyers/{key}/refunds')
     def refunds(key: str):
         db = repo.read_tables('Refunds', 'Buyer_Followups')
-        if any(row.get('buyer_id') == key and (row.get('item_id') or row.get('buyer_bill_id'))
-               for row in visible(db['Refunds'])):
+        if any(row.get('buyer_id') == key and (row.get('item_id') or row.get('buyer_bill_id') or row.get('item_ids') or row.get('master_bill_id'))
+               for row in visible(db['Refunds'] + db['Buyer_Followups'])):
             db.update(repo.read_tables('Items', 'Buyer_Bills', 'Master_Bills'))
         return {'refunds': refund_rows(db, key), 'workspace_key': workspace_key(repo)}
 

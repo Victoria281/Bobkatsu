@@ -494,6 +494,42 @@ def transition_refund(db, buyer_id, key, state):
     return row
 
 
+class RefundCompletionLine(Body):
+    id: str
+    revision: int = Field(ge=1)
+
+
+class RefundCompletion(Body):
+    lines: list[RefundCompletionLine] = Field(min_length=1, max_length=500)
+
+
+def complete_refunds(db, buyer_id, body):
+    if len({line.id for line in body.lines}) != len(body.lines):
+        raise ValueError('Select each refund only once.')
+    followups = {row['id']: row for row in db['Buyer_Followups']}
+    legacy = {row['id']: row for row in db['Refunds']}
+    for line in body.lines:
+        is_legacy = line.id not in followups
+        row = (legacy if is_legacy else followups).get(line.id)
+        if (not row or row.get('buyer_id') != buyer_id or row.get('dismissed') or row.get('ignored')
+                or (not is_legacy and row.get('kind') != 'refund')):
+            raise ValueError('Refund does not belong to this buyer.')
+        if ((row.get('packing_refund_outcome') == 'settled' and row.get('refund_workflow') == 'done')
+                or row.get('refund_review_completed_revision') == line.revision):
+            continue
+        if row['revision'] != line.revision:
+            raise HTTPException(409, 'A refund changed. Refresh this buyer before marking it done.')
+        status = row.get('refund_status' if is_legacy else 'status')
+        if status in ('pending', 'partial', 'in_progress', 'open'):
+            transition_refund(db, buyer_id, line.id, 'settled')
+        elif row.get('refund_urgent') or row.get('refund_workflow') == 'vinny_to_check':
+            row.update(refund_workflow='done', refund_review_completed_revision=line.revision,
+                       revision=row['revision']+1, updated_at=now())
+        else:
+            raise ValueError('This refund has already been closed.')
+    return {'completed': len(body.lines)}
+
+
 def register_actions(router, repo):
     @router.get('/mmu')
     def roster():
@@ -534,6 +570,10 @@ def register_actions(router, repo):
     @router.post('/buyers/{key}/items/{item}/refund')
     def queue_refund(key: str, item: str, body: PackingRefund):
         return repo.mutate(lambda db: queue_packing_refund(db, key, item, body))
+
+    @router.post('/buyers/{key}/refunds/complete')
+    def complete(key: str, body: RefundCompletion):
+        return repo.mutate(lambda db: complete_refunds(db, key, body))
 
     @router.patch('/buyers/{key}/refunds/{refund}')
     def update_refund(key: str, refund: str, body: RefundState):

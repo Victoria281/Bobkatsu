@@ -41,7 +41,7 @@ export function PackingWorkspace(){
   <RefundBuyerRow key={entry.id} buyer={entry} onOpen={()=>setBuyer(entry)} onChanged={()=>setRefreshCount(value=>value+1)}/>);
  const [billingOpened,setBillingOpened]=useState(false);
  const showingTags=tab==='hashtags'&&!hashtag;
- const pickTab=(next:Tab)=>{if(next==='billing_sync')setBillingOpened(true);setTab(next);setBuyer(null);setHashtag('');setSearch('');setOffset(0)};
+ const pickTab=(next:Tab)=>{if(next==='billing_sync')setBillingOpened(true);setTab(next);setBuyer(null);if(next!==tab)setBuyers([]);setHashtag('');setSearch('');setOffset(0)};
  useEffect(()=>{
   let active=true;
   api('/auth/session').then(()=>{if(active)setAuth(true)}).catch(()=>{if(active)setAuth(false)});

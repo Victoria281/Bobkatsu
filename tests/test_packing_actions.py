@@ -330,3 +330,30 @@ def test_reopen_legacy_collected_items_and_reports_noop_for_protected_units():
     assert result['reopened_units'] == 1
     assert item['allocations'] == {'received': 0, 'refunded': 2, 'pending': 1}
     assert reopen_packing(db, 'buyer', body) == {'items': {}, 'reopened_units': 0, 'reopened_orders': 0}
+
+
+def test_complete_refunds_applies_selected_lines_as_one_operation(tmp_path):
+    import pytest
+
+    from backend.packing_actions import RefundCompletion, complete_refunds
+    from backend.store import Repository
+
+    repo = Repository(tmp_path, demo=True)
+
+    def setup(db):
+        for key, amount in [('one', 10), ('two', None), ('untouched', 8)]:
+            add(db, 'Buyer_Followups', id=key, buyer_id='101', kind='refund',
+                status='pending', amount=amount, refund_workflow='vinny_to_check')
+
+    repo.mutate(setup)
+    selected = RefundCompletion(lines=[{'id': 'one', 'revision': 1}, {'id': 'two', 'revision': 1}])
+    with pytest.raises(ValueError, match='total refund cost'):
+        repo.mutate(lambda db: complete_refunds(db, '101', selected))
+    assert [row['status'] for row in repo.snapshot()['Buyer_Followups']] == ['pending'] * 3
+    repo.mutate(lambda db: db['Buyer_Followups'][1].update(amount=12))
+    for _ in range(2):
+        repo.mutate(lambda db: complete_refunds(db, '101', selected))
+    rows = repo.snapshot()['Buyer_Followups']
+    assert [(row['status'], row['refund_workflow']) for row in rows] == [
+        ('completed', 'done'), ('completed', 'done'), ('pending', 'vinny_to_check'),
+    ]

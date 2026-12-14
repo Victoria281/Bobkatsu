@@ -90,6 +90,7 @@ test('staff can queue buyers, edit a shared hashtag, and track a converted refun
  await page.locator('.pw-refund-row summary').filter({hasText:'Alyssa Tan'}).click();
  await expect(page.getByText('Old badge',{exact:true})).toBeVisible();
  await expect(page.getByText(/13\.30/).last()).toBeVisible();
+ await page.locator('.pw-refund-items article').filter({hasText:'Old badge'}).locator('summary').click();
  await page.getByRole('button',{name:'Move to missing items',exact:true}).click();
  await expect(page.getByText('Old badge',{exact:true})).toHaveCount(0);
 });
@@ -107,7 +108,7 @@ test('buyer refunds preserve a local draft and retry a Sheets save without dupli
  const buyerNavigation=page.getByRole('navigation',{name:'Buyer sections'});
  const refunds=page.getByRole('region',{name:'Buyer refunds'});
  const openBuyer=async(name:string)=>{
-  await page.getByRole('button',{name:new RegExp(name)}).click();
+  await page.getByRole('region',{name:'Buyers',exact:true}).getByRole('button',{name:new RegExp(name)}).and(page.locator('button:enabled')).click();
   await expect(page.getByRole('heading',{name})).toBeVisible();
   await buyerNavigation.getByRole('button',{name:'Refunds',exact:true}).click();
  };
@@ -123,8 +124,7 @@ test('buyer refunds preserve a local draft and retry a Sheets save without dupli
  await manual.getByLabel('Quantity').fill('2');
  await manual.getByLabel('Note').fill('Check the original order');
  await manual.getByLabel('Total refund cost').fill('17.50');
- await expect(manual.getByLabel('Workflow status')).toHaveValue('none');
- await manual.getByLabel('Workflow status').selectOption('vinny_to_check');
+
  await manual.getByLabel('Urgent').check();
  await refunds.getByRole('button',{name:'Add item'}).click();
  const linked=refunds.locator('fieldset').nth(1);
@@ -132,7 +132,7 @@ test('buyer refunds preserve a local draft and retry a Sheets save without dupli
  await linked.getByRole('combobox',{name:'Order',exact:true}).selectOption('b1');
  await linked.getByRole('combobox',{name:'Purchased item',exact:true}).selectOption({label:'Acrylic stand · Earth · 15 cm'});
  await linked.getByLabel('Total refund cost').fill('5');
- await linked.getByLabel('Workflow status').selectOption('done');
+ await refunds.getByLabel('Workflow status for all refund items').selectOption('vinny_to_check');
  await refunds.getByRole('button',{name:'Save locally'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Draft saved on this device');
 
@@ -167,9 +167,6 @@ test('buyer refunds preserve a local draft and retry a Sheets save without dupli
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
  await expect(refunds.locator('fieldset')).toHaveCount(2);
- const completed=refunds.locator('details.pw-refund-done');
- await expect(completed).toHaveJSProperty('open',false);
- await expect(completed.getByRole('group',{name:'Acrylic stand'})).toBeHidden();
  expect(await page.locator('body').evaluate(el=>el.scrollWidth)).toBeLessThanOrEqual(390);
  await manual.getByLabel('Total refund cost').fill('18.50');
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
@@ -182,14 +179,22 @@ test('buyer refunds preserve a local draft and retry a Sheets save without dupli
  await expect(summary).toContainText('18.50');
  await summary.click();
  await expect(urgent.getByText('Vintage pin',{exact:true})).toBeVisible();
- await expect(urgent.getByText('Vinny to check',{exact:true})).toBeVisible();
- const other=page.locator('details.pw-refund-group');
- await expect(other).toHaveJSProperty('open',false);
- await other.locator(':scope > summary').click();
- const otherSummary=other.locator('.pw-refund-row summary').filter({hasText:'Sarah Lee'});
- await expect(otherSummary).toContainText('5.00');
- await otherSummary.click();
- await expect(other.getByText('Done',{exact:true})).toBeVisible();
+ await expect(urgent.locator('.pw-refund-items summary').getByText(/Vinny to check/)).toBeVisible();
+ const review=page.getByRole('region',{name:'Vinny to check',exact:true});
+ const reviewSummary=review.locator('.pw-refund-row summary').filter({hasText:'Sarah Lee'});
+ await expect(reviewSummary).toContainText('5.00');
+ await reviewSummary.click();
+ await expect(review.getByText('Acrylic stand',{exact:true})).toBeVisible();
+
+ await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'Buyers',exact:true}).click();
+ await expect(page.getByRole('region',{name:'Buyers',exact:true}).locator('[aria-busy]')).toHaveAttribute('aria-busy','false');
+ await openBuyer('Sarah Lee');
+ await refunds.getByLabel('Workflow status for all refund items').selectOption('done');
+ await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
+ const completed=refunds.locator('details.pw-refund-done');
+ await expect(completed.locator('summary').first()).toHaveText('Completed (2)');
+ await expect(completed).toHaveJSProperty('open',false);
+
 });
 
 test('send loaded packing items to refunds and prioritize the shared queue',async({page})=>{
@@ -227,8 +232,9 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
  const photocard=refunds.getByRole('group',{name:'Photocard set'});
  await expect(acrylic.getByLabel('Quantity')).toHaveValue('2');
  await expect(acrylic.getByLabel('Total refund cost')).toHaveValue('');
+ await acrylic.locator('summary').click();
  await acrylic.getByLabel('Urgent').check();
- await photocard.getByLabel('Workflow status').selectOption('vinny_to_check');
+ await refunds.getByLabel('Workflow status for all refund items').selectOption('vinny_to_check');
  await photocard.getByLabel('Total refund cost').fill('12');
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
@@ -245,9 +251,11 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
  await expect(groups.nth(1).getByText('Photocard set',{exact:true})).toBeVisible();
  const photoRequest=page.locator('.pw-refund-items article').filter({hasText:'Photocard set'});
  page.once('dialog',dialog=>dialog.accept());
- await photoRequest.getByRole('button',{name:'Refund done'}).click();
+ await photoRequest.getByRole('checkbox',{name:'Select Photocard set'}).check();
+ await groups.nth(1).getByRole('button',{name:'Mark selected done (1)'}).click();
  await expect(photoRequest).toHaveCount(0);
  const standRequest=page.locator('.pw-refund-items article').filter({hasText:'Acrylic stand'});
+ await standRequest.locator('summary').click();
  page.once('dialog',dialog=>dialog.accept());
  await standRequest.getByRole('button',{name:'Delete refund'}).click();
  await expect(standRequest).toHaveCount(0);
@@ -275,6 +283,7 @@ test('manually added refunds can be deleted and a sent buyer stays in Saturday M
  await refunds.getByLabel('Total refund cost').fill('5');
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
+ await refunds.getByRole('group',{name:'Manual test line'}).locator('summary').click();
  page.once('dialog',dialog=>dialog.accept());
  await refunds.getByRole('button',{name:'Delete refund'}).click();
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
@@ -464,7 +473,7 @@ test('start refund tracking adds multiple hashtag items with editable prices',as
  await picker.getByRole('checkbox',{name:/Character keychain/}).check();
  await picker.getByRole('button',{name:'Add selected items (1)'}).click();
  const namedOrderItem=refunds.getByRole('group',{name:'Refund item',exact:true});
- await expect(namedOrderItem.getByLabel('Hashtag',{exact:true})).toHaveValue('');
+ await expect(refunds.getByRole('region',{name:'Character collection'})).toBeVisible();
  await expect(namedOrderItem.getByLabel('Total refund cost')).toHaveValue('32');
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');

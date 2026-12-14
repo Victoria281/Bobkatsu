@@ -13,7 +13,7 @@ export const refundWorkflow={none:'None',vinny_to_check:'Vinny to check',done:'D
 export type RefundWorkflow=keyof typeof refundWorkflow;
 export type RefundGroup='urgent'|'vinny_to_check'|'other';
 export type RefundRow={
- id:string;revision:number;description:string;reference:string;status:string;quantity:number;currency:string;
+ id:string;revision:number;description:string;reference:string;order_name?:string;status:string;quantity:number;currency:string;
  amount?:number;reason?:string;notes?:string;original_amount?:string;original_currency?:string;rate?:string;
  editable?:boolean;in_overview:boolean;legacy:boolean;confirmed_amount?:number;deletable:boolean;packing_origin:boolean;workflow:RefundWorkflow;urgent:boolean;group:RefundGroup;item_ids:string[];buyer_bill_id?:string;
 };
@@ -76,45 +76,73 @@ export function DrivePicture({url}:{url:string}){
 export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[];onChanged:()=>Promise<void>}){
  const [busy,setBusy]=useState(''),[error,setError]=useState('');
  const requests=useRef(new Map<string,string>());
+ const [selected,setSelected]=useState<string[]>([]);
  const endpoint='/packing-workspace/buyers/'+encodeURIComponent(buyerId)+'/refunds';
  const open=rows.filter(row=>row.in_overview);
- const runAction=async(row:RefundRow,action:'settled'|'missing_item'|'delete'|'done')=>{
+ const eligible=open.filter(row=>row.editable||row.workflow!=='done');
+ const chosen=eligible.filter(row=>selected.includes(row.id));
+ const groups=new Map<string,RefundRow[]>();
+ for(const row of open){
+  const name=row.reference||row.order_name||'Manual items';
+  groups.set(name,[...(groups.get(name)||[]),row]);
+ }
+ const runAction=async(action:()=>Promise<void>)=>{
   if(busy)return;
-  if(action==='delete'&&!window.confirm('Delete this refund request? Any units reserved for it will return to Pending.'))return;
-  if(action==='settled'&&!window.confirm('Mark this refund as paid?'))return;
-  setBusy(row.id);setError('');
-  try{
-   if(action==='delete'||action==='done'){
-    const key=row.id+':'+row.revision+':'+action;
-    const requestId=requests.current.get(key)||crypto.randomUUID();
-    requests.current.set(key,requestId);
-    await api(endpoint,'PUT',{request_id:requestId,lines:[{id:row.id,revision:row.revision,
-     ...(action==='delete'?{delete:true}:{workflow:'done'})}]});
-    requests.current.delete(key);
-   }else await api(endpoint+'/'+encodeURIComponent(row.id),'PATCH',{status:action});
-   await onChanged();
-  }catch(reason){setError(errors(reason))}
+  setBusy('Saving…');setError('');
+  try{await action();await onChanged()}
+  catch(reason){setError(errors(reason))}
   finally{setBusy('')}
+ };
+ const complete=(items:RefundRow[])=>{
+  if(!window.confirm('Mark '+items.length+' selected '+(items.length===1?'refund':'refunds')+' done? Open refund payments will be recorded as paid.'))return;
+  void runAction(async()=>{
+   await api(endpoint+'/complete','POST',{lines:items.map(({id,revision})=>({id,revision}))});
+   setSelected([]);
+  });
+ };
+ const remove=(row:RefundRow)=>{
+  if(!window.confirm('Delete this refund request? Any units reserved for it will return to Pending.'))return;
+  void runAction(async()=>{
+   const key=row.id+':'+row.revision;
+   const requestId=requests.current.get(key)||crypto.randomUUID();
+   requests.current.set(key,requestId);
+   await api(endpoint,'PUT',{request_id:requestId,lines:[{id:row.id,revision:row.revision,delete:true}]});
+   requests.current.delete(key);
+  });
  };
  return <div className="pw-refund-items">
   {!open.length&&<p className="pw-state">No open refunds.</p>}
-  {open.map(row=><article key={row.id}>
-   <strong>{row.description||'Refund'}</strong> <small>{row.reference||'Refund'} · Qty {row.quantity} · {typeof row.amount==='number'?new Intl.NumberFormat('en-SG',{style:'currency',currency:row.currency}).format(row.amount):'Amount pending'}</small>
-   {row.workflow!=='none'&&<p>{refundWorkflow[row.workflow]}</p>}
-   {row.urgent&&<p>Urgent</p>}
-   {row.original_currency&&row.original_currency!==row.currency&&<p>{row.original_amount} {row.original_currency}</p>}
-   {row.reason&&<p>{refundReasons[row.reason as RefundReason]||row.reason}</p>}
-   {row.notes&&<p>{row.notes}</p>}
-   <div className="pw-actions">
-    {(row.editable||row.workflow!=='done')&&<button className="pw-primary" disabled={!!busy}
-     onClick={()=>void runAction(row,row.editable?'settled':'done')}>Refund done</button>}
-    {row.deletable&&<button className="pw-button" disabled={!!busy}
-     onClick={()=>void runAction(row,'delete')}>Delete refund</button>}
-    {row.editable&&<button className="pw-button" disabled={!!busy}
-     onClick={()=>void runAction(row,'missing_item')}>Move to missing items</button>}
-    {busy===row.id&&<small role="status">Saving…</small>}
-   </div>
-  </article>)}
+  {!!eligible.length&&<div className="pw-actions pw-refund-bulk">
+   <label><input type="checkbox" checked={chosen.length===eligible.length} disabled={!!busy}
+    onChange={event=>setSelected(event.target.checked?eligible.map(row=>row.id):[])}/> Select all</label>
+   <button className="pw-primary" disabled={!!busy||!chosen.length} onClick={()=>complete(chosen)}>
+    Mark selected done{chosen.length?' ('+chosen.length+')':''}</button>
+   {busy&&<small role="status">{busy}</small>}
+  </div>}
+  {[...groups].map(([name,entries])=><section key={name} className="pw-refund-overview-list" aria-label={name}>
+   <h3>{name}</h3>
+   <div className="pw-refund-overview-columns pw-refund-overview-head" aria-hidden="true"><span/><span>Item</span><span>Qty</span><span>Cost</span><span>Reason</span></div>
+   {entries.map(row=><article key={row.id}>
+    <div className="pw-refund-overview-columns">
+     <input type="checkbox" aria-label={'Select '+(row.description||'refund')} disabled={!!busy||!eligible.includes(row)}
+      checked={selected.includes(row.id)} onChange={event=>setSelected(previous=>event.target.checked?[...previous,row.id]:previous.filter(id=>id!==row.id))}/>
+     <strong>{row.description||'Refund'}</strong><span>{row.quantity}</span>
+     <small>{typeof row.amount==='number'?new Intl.NumberFormat('en-SG',{style:'currency',currency:row.currency}).format(row.amount):'Amount pending'}</small>
+     <small>{row.reason?(refundReasons[row.reason as RefundReason]||row.reason):'—'}</small>
+    </div>
+    <details className="pw-refund-line-details">
+     <summary>Details{row.urgent?' · Urgent':''}{row.workflow!=='none'?' · '+refundWorkflow[row.workflow]:''}</summary>
+     {row.original_currency&&row.original_currency!==row.currency&&<p>{row.original_amount} {row.original_currency}</p>}
+     {row.notes&&<p>{row.notes}</p>}
+     <div className="pw-actions">
+      {eligible.includes(row)&&<button className="pw-button" disabled={!!busy} onClick={()=>complete([row])}>Refund done</button>}
+      {row.deletable&&<button className="pw-button" disabled={!!busy} onClick={()=>remove(row)}>Delete refund</button>}
+      {row.editable&&<button className="pw-button" disabled={!!busy} onClick={()=>void runAction(
+       ()=>api(endpoint+'/'+encodeURIComponent(row.id),'PATCH',{status:'missing_item'}))}>Move to missing items</button>}
+     </div>
+    </details>
+   </article>)}
+  </section>)}
   {error&&<p className="pw-error" role="alert">{error}</p>}
  </div>;
 }

@@ -7,7 +7,7 @@ type Order={id:string;name:string;hashtags:string[]};
 type Item={id:string;name:string;variation:string;quantity:number;order_id:string;line_total:number|null;unit_price:number|null;currency:string};
 type Cost={currency:string;amount:string;rate:string|null};
 type Fields={name:string;hashtag:string;quantity:string;notes:string;reason?:RefundReason;cost:Cost;workflow:RefundWorkflow;urgent:boolean;item_id:string|null};
-type Line=Partial<Fields>&{id:string;revision:number;delete?:boolean};
+type Line=Partial<Fields>&{id:string;revision:number;delete?:boolean;groupLabel?:string};
 type Draft={request_id:string;lines:Line[]};
 
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
@@ -71,7 +71,8 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
 
  const addLinked=(items:Item[],hashtag:string)=>{
   setStatus('');setError('');
-  const additions=items.map(item=>({id:crypto.randomUUID(),revision:0,...emptyFields,...linkedFields(item,hashtag)}));
+  const additions=items.map(item=>({id:crypto.randomUUID(),revision:0,...emptyFields,...linkedFields(item,hashtag),
+   groupLabel:hashtag||orders.find(order=>order.id===item.order_id)?.name}));
   setDraft(previous=>{
    const existing=new Set(previous.lines.filter(line=>!line.delete).map(line=>line.item_id));
    const lines=additions.filter(line=>!existing.has(line.item_id));
@@ -103,7 +104,7 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
   savingRef.current=true;
   setSaving(true);
   try{
-   const result=await api(endpoint+'/refunds','PUT',draft);
+   const result=await api(endpoint+'/refunds','PUT',{...draft,lines:draft.lines.map(({groupLabel,...line})=>line)});
    setRows(result.refunds);
    setDraft(newDraft());
    setStatus('Saved to Google Sheets');
@@ -116,6 +117,19 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
  const lines=[...savedLines,...draft.lines.filter(line=>!savedLines.some(row=>row.id===line.id))]
   .filter(line=>!draft.lines.some(edit=>edit.id===line.id&&edit.delete));
  const done=lines.filter(line=>rows?.some(row=>row.id===line.id&&row.workflow==='done'));
+ const activeLines=lines.filter(line=>!done.includes(line));
+ const workflowLines=activeLines.length?activeLines:done;
+ const workflows=new Set(workflowLines.map(line=>draft.lines.find(edit=>edit.id===line.id)?.workflow
+  ??rows?.find(row=>row.id===line.id)?.workflow??'none'));
+ const workflow=workflows.size===1?[...workflows][0]:'mixed';
+ const setWorkflow=(next:RefundWorkflow)=>{
+  setStatus('');setError('');
+  setDraft(previous=>{
+   const edits=new Map(previous.lines.map(line=>[line.id,line]));
+   for(const line of workflowLines)edits.set(line.id,{...line,...edits.get(line.id),workflow:next});
+   return newDraft([...edits.values()]);
+  });
+ };
  const renderLine=(line:Line)=>{
   const row=rows?.find(entry=>entry.id===line.id);
   const edit=draft.lines.find(entry=>entry.id===line.id);
@@ -134,6 +148,20 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
    }:undefined}/>;
  };
 
+ const renderGroups=(groupLines:Line[])=>{
+  const groups=new Map<string,Line[]>();
+  for(const line of groupLines){
+   const row=rows?.find(entry=>entry.id===line.id);
+   const heading=row?.reference||row?.order_name||line.groupLabel||'Manual items';
+   groups.set(heading,[...(groups.get(heading)||[]),line]);
+  }
+  return [...groups].map(([heading,entries])=><section key={heading} className="pw-refund-list" aria-label={heading}>
+   <h3>{heading}</h3>
+   <div className="pw-refund-columns" aria-hidden="true"><span>Item</span><span>Qty</span><span>Cost</span><span>Reason</span></div>
+   {entries.map(renderLine)}
+  </section>);
+ };
+
  return <section className="pw-card pw-buyer-refunds" aria-label="Buyer refunds">
   {rows===null?<p className={error?'pw-error':'pw-state'} role={error?'alert':'status'}>{error||'Loading refunds…'}
    {error&&<button className="pw-button" onClick={()=>setReload(value=>value+1)}>Retry loading</button>}</p>:
@@ -148,9 +176,15 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
     {showPicker&&<RefundItemPicker orders={orders} endpoint={endpoint} disabled={saving}
      linked={new Set([...rows.filter(row=>row.workflow!=='done'&&!['cancelled','refunded','completed'].includes(row.status)).flatMap(row=>row.item_ids),...draft.lines.filter(line=>!line.delete).map(line=>line.item_id)])} onAdd={addLinked}/>}
     {!lines.length&&<p className="pw-state">No refund items</p>}
-    {lines.filter(line=>!done.includes(line)).map(renderLine)}
+    {!!workflowLines.length&&<label className="pw-refund-workflow">Workflow status {activeLines.length?'for active refunds':'for completed refunds'}
+     <select aria-label="Workflow status for all refund items" value={workflow} disabled={saving}
+      onChange={event=>setWorkflow(event.target.value as RefundWorkflow)}>
+      {workflow==='mixed'&&<option value="mixed" disabled>Mixed statuses</option>}
+      {Object.entries(refundWorkflow).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+     </select></label>}
+    {renderGroups(activeLines)}
     {!!done.length&&<details className="pw-refund-done"><summary>Completed ({done.length})</summary>
-     <div className="pw-stack">{done.map(renderLine)}</div>
+     <div className="pw-stack">{renderGroups(done)}</div>
     </details>}
     {(lines.length>0||draft.lines.length>0)&&<div className="pw-actions">
      <button type="button" className="pw-button" disabled={saving} onClick={()=>{
@@ -240,13 +274,20 @@ function RefundFields({fields,row,orders,endpoint,disabled,onChange,onRemove}:{
  const {cost}=fields;
  const changeCost=(change:Partial<Cost>)=>onChange({cost:{...cost,...change}});
 
- return <fieldset className="pw-stack pw-refund-fields" disabled={disabled}>
-  <legend>{row?.description||'Refund item'}</legend>
-  <div className="pw-refund-grid">
-   <label>Hashtag<input value={fields.hashtag} maxLength={100} onChange={event=>onChange({hashtag:event.target.value})}/></label>
-   <label>Item name<input value={fields.name} maxLength={500} required={!row} onChange={event=>onChange({name:event.target.value})}/></label>
-   <label>Quantity<input readOnly={row?.packing_origin} type="number" min={1} max={1000000} step={1} required value={fields.quantity} onChange={event=>onChange({quantity:event.target.value})}/></label>
+ return <fieldset className="pw-refund-line" disabled={disabled} aria-label={row?.description||'Refund item'}>
+  <div className="pw-refund-columns">
+   <input aria-label="Item name" value={fields.name} placeholder="Item name" maxLength={500} required={!row} onChange={event=>onChange({name:event.target.value})}/>
+   <input aria-label="Quantity" readOnly={row?.packing_origin} type="number" min={1} max={1000000} step={1} required value={fields.quantity} onChange={event=>onChange({quantity:event.target.value})}/>
+   <input aria-label="Total refund cost" title={cost.currency} type="number" min="0" step="0.0001" required={!row} value={cost.amount} onChange={event=>changeCost({amount:event.target.value})}/>
+   <select aria-label="Reason" value={fields.reason||''} onChange={event=>onChange({reason:event.target.value as RefundReason})}>
+    <option value="" disabled>{row?.reason&&!fields.reason?row.reason:'No reason'}</option>
+    {Object.entries(refundReasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+   </select>
   </div>
+  <details className="pw-refund-line-details" open={!row&&!fields.item_id||undefined} onInvalid={event=>{event.currentTarget.open=true}}>
+   <summary>Details{fields.urgent?' · Urgent':''}{fields.workflow!=='none'?' · '+refundWorkflow[fields.workflow]:''}{cost.currency!=='SGD'?' · '+cost.currency:''}</summary>
+   <div className="pw-stack">
+   <label>Hashtag<input value={fields.hashtag} maxLength={100} onChange={event=>onChange({hashtag:event.target.value})}/></label>
   {!row&&orders.length>0&&<details>
    <summary>{fields.item_id?'Linked purchased item':'Link purchased item'}</summary>
    <div className="pw-refund-grid">
@@ -266,9 +307,6 @@ function RefundFields({fields,row,orders,endpoint,disabled,onChange,onRemove}:{
    {error&&<p className="pw-error" role="alert">{error}</p>}
   </details>}
   {!!(row?.item_ids.length||row?.buyer_bill_id)&&<p className="pw-helper">Linked to a purchase</p>}
-  {fields.reason&&<label>Reason<select value={fields.reason} onChange={event=>onChange({reason:event.target.value as RefundReason})}>
-   {Object.entries(refundReasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}
-  </select></label>}
   <label>Note<textarea rows={2} value={fields.notes} maxLength={2000} onChange={event=>onChange({notes:event.target.value})}/></label>
   <div className="pw-refund-grid">
    <label>Currency<input value={cost.currency} required={!row} pattern="[A-Za-z]{3}" maxLength={3}
@@ -276,18 +314,15 @@ function RefundFields({fields,row,orders,endpoint,disabled,onChange,onRemove}:{
      const currency=event.target.value.toUpperCase();
      changeCost({currency,rate:currency==='SGD'?null:cost.rate});
     }}/></label>
-   <label>Total refund cost<input type="number" min="0" step="0.0001" required={!row} value={cost.amount} onChange={event=>changeCost({amount:event.target.value})}/></label>
    {cost.currency!=='SGD'&&!row?.legacy&&<label>SGD per 1 {cost.currency||'unit'}<input type="number" min="0.00000001" step="0.00000001"
     required={!row} value={cost.rate??''} onChange={event=>changeCost({rate:event.target.value||null})}/></label>}
   </div>
   {row?.confirmed_amount!=null&&<p className="pw-helper">Confirmed payment {row.currency} {row.confirmed_amount}</p>}
   <div className="pw-actions">
-   <label>Workflow status<select value={fields.workflow} onChange={event=>onChange({workflow:event.target.value as RefundWorkflow})}>
-    {Object.entries(refundWorkflow).map(([value,label])=><option key={value} value={value}>{label}</option>)}
-   </select></label>
    <label className="pw-refund-urgent"><input type="checkbox" checked={fields.urgent} onChange={event=>onChange({urgent:event.target.checked})}/> Urgent</label>
    {onRemove&&<button type="button" className="pw-button" onClick={onRemove}>{row?'Delete refund':'Remove draft item'}</button>}
   </div>
-
+   </div>
+  </details>
  </fieldset>;
 }
