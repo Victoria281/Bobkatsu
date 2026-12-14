@@ -93,7 +93,7 @@ class PackingPrice(Strict):
 
 
 def reopenable_quantity(item):
-    return sum((item.get('allocations') or {}).get(state, 0) for state in ('packed', 'received'))
+    return sum((item.get('allocations') or {}).get(state, 0) for state in ('packed', 'received', 'collected'))
 
 
 def reopen_packing(db, buyer_id, body):
@@ -117,15 +117,20 @@ def reopen_packing(db, buyer_id, body):
     elif not bills and not items:
         raise ValueError('The order does not belong to this buyer.')
     changed = {}
+    reopened_units = reopened_orders = 0
     for item in items:
         quantities = work_quantities(item)
         if not reopenable_quantity(item) and not quantities.get('packed'):
             continue
         old_revision = item['revision']
+        legacy_collected = item['allocations'].pop('collected', 0)
+        if legacy_collected:
+            item['allocations']['received'] = item['allocations'].get('received', 0) + legacy_collected
         for state in ('packed', 'received'):
             quantity = item['allocations'].get(state, 0)
             if quantity:
                 transition(db, item, 'pending', quantity, from_status=state, notes='Reopened for packing')
+                reopened_units += quantity
         item.update(packing_work_status='pending', packing_work_quantities={
             key: value for key, value in quantities.items() if key != 'packed'
         }, packing_work_updated_at=now())
@@ -137,7 +142,8 @@ def reopen_packing(db, buyer_id, body):
             if bill.get('collection_status') == 'collected':
                 bill.update(collection_status='pending', collection_basis=None, collected_at=None,
                             collected_on=None, collection_packing_id=None, revision=bill['revision']+1)
-    return {'items': changed}
+                reopened_orders += 1
+    return {'items': changed, 'reopened_units': reopened_units, 'reopened_orders': reopened_orders}
 
 
 def save_packing_price(db, buyer_id, item_id, body):

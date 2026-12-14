@@ -315,3 +315,18 @@ def test_reopen_packing_by_item_and_hashtag_preserves_protected_units():
     reopen_packing(db, 'buyer', ReopenPacking(order_id='first', hashtag='CF23'))
     assert b['allocations'] == {'packed': 0, 'pending': 1}
     assert c['allocations'] == {'received': 1}
+
+
+def test_reopen_legacy_collected_items_and_reports_noop_for_protected_units():
+    from backend.packing_workspace import ReopenPacking, reopen_packing
+
+    db = empty()
+    add(db, 'Buyers', id='buyer')
+    add(db, 'Master_Bills', id='order', hashtags=['#CF23'])
+    item = add(db, 'Items', buyer_id='buyer', master_bill_id='order',
+               ordered_quantity=3, allocations={'collected': 1, 'refunded': 2})
+    body = ReopenPacking(order_id='order', hashtag='CF23')
+    result = reopen_packing(db, 'buyer', body)
+    assert result['reopened_units'] == 1
+    assert item['allocations'] == {'received': 0, 'refunded': 2, 'pending': 1}
+    assert reopen_packing(db, 'buyer', body) == {'items': {}, 'reopened_units': 0, 'reopened_orders': 0}

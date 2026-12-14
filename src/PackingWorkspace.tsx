@@ -201,16 +201,21 @@ function BuyerOrders({buyer,workspace,initialQuery,startOnRefunds,returnLabel,on
   void run('Reopening for packing…',async()=>{
    const result=await api(endpoint+'/reopen','POST',{order_id:order.id,item_id:item?.id,hashtag});
    const targetOrders=new Set(orders.filter(entry=>entry.id===order.id||hashtag&&entry.hashtags.some(tag=>tag.toLowerCase()===hashtag.toLowerCase())).map(entry=>entry.id));
+   let clearedDraft=false;
    keepPackingDraft({...draft,changes:draft.changes.map(change=>{
     const updated=result.items[change.id];
     const loadedItem=items.find(row=>row.id===change.id);
     if(!updated&&(!loadedItem||(item?loadedItem.id!==item.id:!targetOrders.has(loadedItem.order_id))))return change;
     const {packed,...other}=loadedItem?quantities(loadedItem):change.quantities||{};
+    if(packed)clearedDraft=true;
     return {...change,status:'pending',quantities:other,
      revision:updated?.from_revision===change.revision?updated.revision:change.revision};
    })});
-   setNotice('Returned to Pending.');
    await summary();await loadItems(loaded);
+   if(result.reopened_units)setNotice(result.reopened_units+' '+(result.reopened_units===1?'unit':'units')+' returned to Pending.');
+   else if(result.reopened_orders)setNotice('Order-level collection cleared.');
+   else if(clearedDraft||Object.keys(result.items).length)setNotice('Packed marks cleared.');
+   else setNotice('No packed units to reopen. Refund, missing and mailed quantities stay in their current states.');
   });
  };
  const saveLocally=()=>run('Saving draft…',async()=>{
@@ -300,7 +305,10 @@ function BuyerOrders({buyer,workspace,initialQuery,startOnRefunds,returnLabel,on
    setSelected(previous=>previous.filter(id=>id!==order.id));setLoaded(previous=>previous.filter(id=>id!==order.id));
    await summary();
   });
- }}><X size={15}/></button></div>;
+ }}><X size={15}/></button>
+ {order.done&&<button type="button" className="pw-button pw-order-reopen" disabled={!!busy||!!draft.receipt}
+  aria-label={'Reopen '+(order.hashtags[0]||order.name)} onClick={()=>reopen(order)}>Reopen</button>}
+ </div>;
  return <>
   <button className="pw-back" onClick={onBack}><ArrowLeft size={17}/> {returnLabel}</button>
   <div className="pw-page-heading"><h1>{buyer.display_name||buyer.username||'Buyer'}</h1>{buyer.username&&<p>@{buyer.username}</p>}</div>

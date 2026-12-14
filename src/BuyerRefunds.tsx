@@ -4,7 +4,7 @@ import {api} from './model';
 import {refundReasons,refundWorkflow,type RefundReason,type RefundRow,type RefundWorkflow} from './PackingExtras';
 
 type Order={id:string;name:string;hashtags:string[]};
-type Item={id:string;name:string;variation:string};
+type Item={id:string;name:string;variation:string;quantity:number;order_id:string;line_total:number|null;unit_price:number|null;currency:string};
 type Cost={currency:string;amount:string;rate:string|null};
 type Fields={name:string;hashtag:string;quantity:string;notes:string;reason?:RefundReason;cost:Cost;workflow:RefundWorkflow;urgent:boolean;item_id:string|null};
 type Line=Partial<Fields>&{id:string;revision:number;delete?:boolean};
@@ -14,12 +14,20 @@ const errorText=(error:unknown)=>error instanceof Error?error.message:String(err
 const newDraft=(lines:Line[]=[]):Draft=>({request_id:crypto.randomUUID(),lines});
 const emptyFields:Fields={name:'',hashtag:'',quantity:'1',notes:'',reason:'cannot_find',cost:{amount:'',currency:'SGD',rate:null},workflow:'none',urgent:false,item_id:null};
 
+const tagKey=(value:string)=>value.trim().toLowerCase().replace(/^#/,'');
+function linkedFields(item:Item,hashtag:string):Partial<Fields>{
+ const total=item.line_total??(item.unit_price==null?null:item.unit_price*item.quantity);
+ return {item_id:item.id,name:item.name,hashtag,quantity:String(item.quantity),
+  cost:{currency:item.currency||'SGD',amount:total==null?'':String(Number(total.toFixed(4))),rate:null}};
+}
+
 export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
  buyerId:string;orders:Order[];addOnOpen:number;refresh:number;
 }){
  const endpoint='/packing-workspace/buyers/'+encodeURIComponent(buyerId);
  const [rows,setRows]=useState<RefundRow[]|null>(null),[storageKey,setStorageKey]=useState('');
  const [draft,setDraft]=useState(newDraft),[reload,setReload]=useState(0);
+ const [showPicker,setShowPicker]=useState(false);
  const [error,setError]=useState(''),[status,setStatus]=useState(''),[saving,setSaving]=useState(false);
  const savingRef=useRef(false),appliedShortcut=useRef(0);
 
@@ -56,10 +64,24 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
  useEffect(()=>{
   if(rows&&addOnOpen>appliedShortcut.current){
    appliedShortcut.current=addOnOpen;
+   setShowPicker(true);
    addLine();
   }
  },[rows,addOnOpen]);
 
+ const addLinked=(items:Item[],hashtag:string)=>{
+  setStatus('');setError('');
+  const additions=items.map(item=>({id:crypto.randomUUID(),revision:0,...emptyFields,...linkedFields(item,hashtag)}));
+  setDraft(previous=>{
+   const existing=new Set(previous.lines.filter(line=>!line.delete).map(line=>line.item_id));
+   const lines=additions.filter(line=>!existing.has(line.item_id));
+   const empty=previous.lines.find(line=>!line.revision&&!line.item_id&&!line.name&&!line.hashtag
+    &&!line.notes&&!line.cost?.amount&&line.quantity==='1'&&line.workflow==='none'&&!line.urgent
+    &&line.reason===emptyFields.reason&&line.cost?.currency==='SGD');
+   return newDraft([...previous.lines.filter(line=>!lines.length||line!==empty),...lines]);
+  });
+  setShowPicker(false);
+ };
  const setFields=(line:Line,fields:Partial<Fields>)=>{
   setStatus('');setError('');
   setDraft(previous=>{
@@ -117,8 +139,14 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
    {error&&<button className="pw-button" onClick={()=>setReload(value=>value+1)}>Retry loading</button>}</p>:
    <form className="pw-stack" onSubmit={save}>
     <div className="pw-section-head"><h2>Refunds</h2>
+     <div className="pw-actions">
+     <button type="button" className="pw-button" disabled={saving||!orders.length} aria-expanded={showPicker}
+      onClick={()=>setShowPicker(value=>!value)}>Select items by hashtag</button>
      <button type="button" className="pw-button" onClick={addLine} disabled={saving}><Plus size={15}/> Add item</button>
+     </div>
     </div>
+    {showPicker&&<RefundItemPicker orders={orders} endpoint={endpoint} disabled={saving}
+     linked={new Set([...rows.filter(row=>row.workflow!=='done'&&!['cancelled','refunded','completed'].includes(row.status)).flatMap(row=>row.item_ids),...draft.lines.filter(line=>!line.delete).map(line=>line.item_id)])} onAdd={addLinked}/>}
     {!lines.length&&<p className="pw-state">No refund items</p>}
     {lines.filter(line=>!done.includes(line)).map(renderLine)}
     {!!done.length&&<details className="pw-refund-done"><summary>Completed ({done.length})</summary>
@@ -135,6 +163,51 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
     {error&&<p className="pw-error" role="alert">{error}</p>}
    </form>}
  </section>;
+}
+
+function RefundItemPicker({orders,endpoint,disabled,linked,onAdd}:{
+ orders:Order[];endpoint:string;disabled:boolean;linked:Set<string|null|undefined>;onAdd:(items:Item[],tag:string)=>void;
+}){
+ const [tag,setTag]=useState(''),[items,setItems]=useState<Item[]>([]),[selected,setSelected]=useState<string[]>([]);
+ const [loading,setLoading]=useState(false),[error,setError]=useState('');
+ const request=useRef(0);
+ const tags=new Map<string,string>();
+ for(const order of orders)for(const hashtag of order.hashtags)tags.set(tagKey(hashtag),hashtag);
+ const load=async(value:string)=>{
+  const version=++request.current;
+  setTag(value);setSelected([]);setItems([]);setError('');setLoading(!!value);
+  if(!value)return;
+  const ids=orders.filter(order=>order.hashtags.some(hashtag=>tagKey(hashtag)===value)).map(order=>order.id);
+  try{
+   const pages=await Promise.all(Array.from({length:Math.ceil(ids.length/100)},(_,page)=>
+    api(endpoint+'/items','POST',{order_ids:ids.slice(page*100,(page+1)*100)})));
+   if(request.current===version)setItems(pages.flatMap(page=>page.items));
+  }catch(reason){if(request.current===version)setError(errorText(reason))}
+  finally{if(request.current===version)setLoading(false)}
+ };
+ const chosen=items.filter(item=>selected.includes(item.id)&&!linked.has(item.id));
+ return <fieldset className="pw-stack pw-refund-fields" disabled={disabled}>
+  <legend>Choose items to refund</legend>
+  <label>Refund hashtag<select value={tag} onChange={event=>void load(event.target.value)}>
+   <option value="">Choose a hashtag</option>
+   {[...tags].map(([value,label])=><option value={value} key={value}>{label}</option>)}
+  </select></label>
+  {loading&&<p role="status">Loading items…</p>}
+  {error&&<p role="alert" className="pw-error">{error}</p>}
+  {tag&&!loading&&!error&&!items.length&&<p className="pw-helper">No purchased items found for this hashtag.</p>}
+  {items.map(item=>{
+   const {cost}=linkedFields(item,tags.get(tag)||'');
+   return <label key={item.id} className="pw-refund-pick-row">
+    <input type="checkbox" disabled={linked.has(item.id)} checked={selected.includes(item.id)} onChange={event=>
+     setSelected(previous=>event.target.checked?[...previous,item.id]:previous.filter(id=>id!==item.id))}/>
+    <span>{item.name}{item.variation?' · '+item.variation:''} · Qty {item.quantity}
+     {cost?.amount?' · '+cost.currency+' '+cost.amount:''}{linked.has(item.id)?' · Already added':''}</span>
+   </label>;
+  })}
+  <button type="button" className="pw-button pw-review-add" disabled={!chosen.length} onClick={()=>onAdd(chosen,tags.get(tag)||'')}>
+   Add selected items{chosen.length?' ('+chosen.length+')':''}
+  </button>
+ </fieldset>;
 }
 
 function RefundFields({fields,row,orders,endpoint,disabled,onChange,onRemove}:{
@@ -173,7 +246,7 @@ function RefundFields({fields,row,orders,endpoint,disabled,onChange,onRemove}:{
     </select></label>
     {!!items.length&&<label>Purchased item<select value={items.some(item=>item.id===fields.item_id)?fields.item_id||'':''} onChange={event=>{
      const item=items.find(item=>item.id===event.target.value);
-     if(item)onChange({item_id:item.id,name:item.name,hashtag:orders.find(order=>order.id===orderId)?.hashtags[0]||fields.hashtag});
+     if(item)onChange(linkedFields(item,orders.find(order=>order.id===orderId)?.hashtags[0]||fields.hashtag));
     }}><option value="">Choose an item</option>
      {items.map(item=><option key={item.id} value={item.id}>{[item.name,item.variation].filter(Boolean).join(' · ')}</option>)}
     </select></label>}

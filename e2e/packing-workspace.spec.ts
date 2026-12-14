@@ -435,3 +435,25 @@ test('reopen a done item or hashtag and show saved prices',async({page})=>{
  await page.getByRole('button',{name:'Mark #REOPEN not packed'}).click();
  await expect(b.getByText('2 pending',{exact:true})).toBeVisible();
 });
+
+test('start refund tracking adds multiple hashtag items with editable prices',async({page})=>{
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await page.getByRole('region',{name:'Buyers',exact:true}).getByRole('button',{name:/Alyssa Tan/}).click();
+ await page.getByRole('button',{name:'Start refund tracking'}).click();
+ const refunds=page.getByRole('region',{name:'Buyer refunds'});
+ const picker=refunds.getByRole('group',{name:'Choose items to refund'});
+ await picker.getByLabel('Refund hashtag').selectOption('thaibookfair');
+ await picker.getByRole('checkbox',{name:/Acrylic stand/}).check();
+ await picker.getByRole('checkbox',{name:/Photocard set/}).check();
+ await picker.getByRole('button',{name:'Add selected items (2)'}).click();
+ await expect(picker).toHaveCount(0);
+ const prices=refunds.getByRole('group',{name:'Refund item',exact:true}).getByLabel('Total refund cost');
+ await expect(prices.nth(0)).toHaveValue('24');
+ await expect(prices.nth(1)).toHaveValue('10');
+ await prices.nth(1).fill('13.50');
+ await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
+ await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
+ await expect(refunds.getByRole('group',{name:'Photocard set',exact:true}).getByLabel('Total refund cost')).toHaveValue('13.50');
+});
