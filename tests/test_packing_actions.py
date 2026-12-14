@@ -379,3 +379,24 @@ def test_packing_refunds_copy_price_and_offer_recovery_for_older_requests():
     row.update(amount=9, original_amount='9')
     projected, = refund_rows(db, item['buyer_id'])
     assert projected['amount'] == 9 and projected['order_cost'] is None
+
+
+def test_bulk_vinny_review_only_moves_unreviewed_other_refunds():
+    from backend.packing_workspace import BulkRefundReview, move_refunds_to_review
+
+    db = empty()
+    for key in ('a', 'b', 'c'):
+        add(db, 'Buyers', id=key)
+    first = add(db, 'Refunds', buyer_id='a', refund_status='pending', proposed_amount=25)
+    second = add(db, 'Buyer_Followups', buyer_id='b', kind='refund', status='pending', amount=12)
+    urgent = add(db, 'Buyer_Followups', buyer_id='a', kind='refund', status='pending', refund_urgent=True)
+    done = add(db, 'Buyer_Followups', buyer_id='b', kind='refund', status='pending', refund_workflow='done')
+    other = add(db, 'Buyer_Followups', buyer_id='c', kind='refund', status='pending')
+    body = BulkRefundReview(buyer_ids=['a', 'b'])
+    assert move_refunds_to_review(db, body) == {'buyers': 2, 'lines': 2}
+    assert first['refund_workflow'] == second['refund_workflow'] == 'vinny_to_check'
+    assert first['proposed_amount'] == 25 and second['amount'] == 12
+    assert first['refund_status'] == second['status'] == 'pending'
+    assert 'refund_workflow' not in urgent and 'refund_workflow' not in other
+    assert done['refund_workflow'] == 'done'
+    assert move_refunds_to_review(db, body) == {'buyers': 0, 'lines': 0}

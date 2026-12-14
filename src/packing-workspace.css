@@ -162,3 +162,6 @@ body{margin:0;background:#171212}
 .pw-refund-overview-columns input{margin:3px 0}
 .pw-refund-overview-head{padding:4px 14px;color:#beaaa6;font-size:12px}
 .pw-refund-overview-list article{padding:6px 14px}
+.pw-other-refund-buyer{display:grid;grid-template-columns:32px minmax(0,1fr);border-top:1px solid #3b2c2b}
+.pw-other-refund-buyer>input{margin:15px auto 0;align-self:start}
+.pw-other-refund-buyer .pw-refund-row{border-top:0}

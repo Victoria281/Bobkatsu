@@ -366,6 +366,32 @@ def refund_in_overview(row, is_legacy):
     return row.get('status') in ('pending', 'in_progress', 'open')
 
 
+def can_send_for_refund_review(row, is_legacy):
+    status = row.get('refund_status' if is_legacy else 'status')
+    return (status in ('pending', 'partial', 'in_progress', 'open')
+            and refund_workflow(row) == 'none' and refund_group(row) == 'other')
+
+
+class BulkRefundReview(Strict):
+    buyer_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+def move_refunds_to_review(db, body):
+    buyer_ids = set(body.buyer_ids)
+    if not buyer_ids.issubset(row['id'] for row in visible(db['Buyers'])):
+        raise ValueError('A selected buyer is no longer available. Refresh the refund list.')
+    moved_buyers = set()
+    moved = 0
+    for table, is_legacy in (('Refunds', True), ('Buyer_Followups', False)):
+        for row in visible(db[table]):
+            if (row.get('buyer_id') in buyer_ids and (is_legacy or row.get('kind') == 'refund')
+                    and can_send_for_refund_review(row, is_legacy)):
+                row.update(refund_workflow='vinny_to_check', revision=row['revision']+1, updated_at=now())
+                moved_buyers.add(row['buyer_id'])
+                moved += 1
+    return {'buyers': len(moved_buyers), 'lines': moved}
+
+
 def refund_amount(row, is_legacy):
     return row.get('proposed_amount' if is_legacy else 'amount')
 
@@ -557,6 +583,7 @@ def create_router(repo, admin):
         grouped_totals = defaultdict(float)
         grouped_amounts = defaultdict(int)
         grouped_pending = defaultdict(int)
+        review_counts = defaultdict(int)
         if view == 'missing':
             for report in visible(db['Discrepancies']):
                 if report.get('status') == 'open':
@@ -571,6 +598,8 @@ def create_router(repo, admin):
                 counts[buyer_id] += 1
                 group_key = (refund_group(row), buyer_id)
                 grouped_counts[group_key] += 1
+                if can_send_for_refund_review(row, is_legacy):
+                    review_counts[group_key] += 1
                 amount = refund_amount(row, is_legacy)
                 if amount is None:
                     grouped_pending[group_key] += 1
@@ -596,12 +625,17 @@ def create_router(repo, admin):
         if view == 'refunds' and group_refunds:
             entries = [{**buyer_info(row), 'refund_group': group, 'count': grouped_counts[group, row['id']],
                         'refund_total': (round(grouped_totals[group, row['id']], 2) if grouped_amounts[group, row['id']] else None),
-                        'refund_amounts_pending': grouped_pending[group, row['id']]}
+                        'refund_amounts_pending': grouped_pending[group, row['id']],
+                        'review_count': review_counts[group, row['id']]}
                        for group in REFUND_GROUPS for row in matches if grouped_counts[group, row['id']]]
         else:
             entries = [{**buyer_info(row), 'count': counts[row['id']], 'refund_total': round(totals[row['id']], 2)}
                        for row in matches]
         return {'buyers': entries[offset:offset+60], 'total': len(entries), 'workspace_key': workspace_key(repo)}
+
+    @router.post('/refunds/vinny-to-check')
+    def bulk_refund_review(body: BulkRefundReview):
+        return repo.mutate(lambda db: move_refunds_to_review(db, body))
 
     @router.get('/buyers/{key}')
     def summaries(key: str, refunds: bool = False):

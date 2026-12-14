@@ -2,7 +2,7 @@ import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {ArrowLeft,ArrowRight,Check,ChevronRight,Clipboard,ExternalLink,Flower2,Hash,LogOut,Minus,Plus,Search,Send,Users,X} from 'lucide-react';
 import {api} from './model';
 import './packing-workspace.css';
-import {DrivePicture,MmuQueue,RefundBuyerRow,WorkspaceModal,packingStages,type PackingStage,type RefundGroup} from './PackingExtras';
+import {DrivePicture,MmuQueue,OtherRefundBuyers,RefundBuyerRow,WorkspaceModal,packingStages,type PackingStage,type RefundGroup} from './PackingExtras';
 import {BuyerRefunds} from './BuyerRefunds';
 import {BillingSync,HashtagRefunds} from './WorkspaceBatches';
 import {readWorkspaceRoute,sectionRoute,workspacePath,type BuyerTab,type WorkspaceRoute,type WorkspaceTab} from './workspaceRoute';
@@ -11,7 +11,7 @@ const statuses={
  packed:'Packed',unable_to_find:'Unable to find',pending:'Pending',not_secured:'Not secured',find_vinny:'Find Vinny',
 };
 type Status=keyof typeof statuses;
-type Buyer={id:string;display_name:string;username:string;count?:number;refund_total?:number|null;refund_amounts_pending?:number;refund_group?:RefundGroup;follow_up?:boolean};
+type Buyer={id:string;display_name:string;username:string;count?:number;refund_total?:number|null;refund_amounts_pending?:number;refund_group?:RefundGroup;review_count?:number;follow_up?:boolean};
 type Tab=WorkspaceTab;
 const tabs:Record<Tab,string>={buyers:'Buyers',hashtags:'Hashtags',missing:'Missing items',refunds:'Refunds',hashtag_refunds:'Hashtag refunds',billing_sync:'Billing sync'};
 type Order={id:string;name:string;hashtags:string[];done:boolean;spreadsheet_url:string};
@@ -37,7 +37,7 @@ export function PackingWorkspace(){
  const [route,setRoute]=useState(readWorkspaceRoute);
  const {tab,buyerId,hashtag,search,offset}=route;
  const [buyers,setBuyers]=useState<Buyer[]>([]),[total,setTotal]=useState(0),[loading,setLoading]=useState(false);
- const [refreshCount,setRefreshCount]=useState(0);
+ const [refreshCount,setRefreshCount]=useState(0),[reviewNotice,setReviewNotice]=useState('');
  const [profile,setProfile]=useState<BuyerSummary|null>(null),[profileError,setProfileError]=useState('');
  const [hashtags,setHashtags]=useState<{id:string;name:string}[]>([]);
  const [billingOpened,setBillingOpened]=useState(tab==='billing_sync');
@@ -50,7 +50,10 @@ export function PackingWorkspace(){
   }
   setRoute(next);
  };
- const pickTab=(next:Tab)=>{if(next!==tab)setBuyers([]);navigate(sectionRoute(next))};
+ const pickTab=(next:Tab)=>{
+  if(next!==tab){setBuyers([]);setReviewNotice('')}
+  navigate(sectionRoute(next));
+ };
  const openBuyer=(buyer:Buyer)=>navigate({...route,buyerId:buyer.id,profile:tab==='refunds'?'refunds':'packing',orders:[]});
  const closeBuyer=()=>navigate({...route,buyerId:undefined,profile:'packing',orders:[]});
  const refundGroup=(group:RefundGroup)=>buyers.filter(entry=>entry.refund_group===group).map(entry=>
@@ -132,9 +135,13 @@ export function PackingWorkspace(){
          <h3>{group==='urgent'?'Urgent':'Vinny to check'}</h3>{rows}
         </section>;
        })}
-       {buyers.some(entry=>entry.refund_group==='other')&&<details className="pw-refund-group">
-        <summary>Other refunds</summary>{refundGroup('other')}
-       </details>}
+       {reviewNotice&&<p className="pw-state" role="status">{reviewNotice}</p>}
+       {buyers.some(entry=>entry.refund_group==='other')&&<OtherRefundBuyers key={search+':'+offset}
+        buyers={buyers.filter(entry=>entry.refund_group==='other')} loading={loading} onOpen={openBuyer}
+        onChanged={()=>setRefreshCount(value=>value+1)} onMoved={message=>{
+         setReviewNotice(message);setRefreshCount(value=>value+1);
+         if(offset)navigate({...route,offset:0},true);
+        }}/>}
       </>
       :buyers.map(entry=><button key={entry.id} className="pw-buyer" disabled={loading} onClick={()=>openBuyer(entry)}>
        <span className="pw-avatar">{(entry.display_name||entry.username||'?').split(/\s+/).slice(0,2).map(part=>part[0]).join('').toUpperCase()}</span>

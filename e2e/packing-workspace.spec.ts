@@ -540,3 +540,30 @@ test('a priced packing draft can be sent for refund without saving the order fir
  await expect(item.getByLabel('Total refund cost')).toHaveValue('9.75');
  await expect(item.getByLabel('Quantity')).toHaveValue('1');
 });
+
+test('select multiple buyers in Other refunds and move them to Vinny to check',async({page})=>{
+ await page.goto('/refunds');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ const other=page.locator('details.pw-refund-group');
+ await other.locator(':scope > summary').click();
+ const session=await (await page.request.get('/api/auth/session')).json();
+ for(const buyer of ['101','104']){
+  const result=await page.request.put('/api/packing-workspace/buyers/'+buyer+'/refunds',{
+   headers:{'X-CSRF-Token':session.csrf},data:{request_id:crypto.randomUUID(),lines:[{
+    id:crypto.randomUUID(),revision:0,name:'Buyer review fixture',quantity:1,cost:{currency:'SGD',amount:'5'},
+   }]},
+  });
+  expect(result.ok(),await result.text()).toBe(true);
+ }
+ await page.reload();
+ await other.locator(':scope > summary').click();
+ await other.getByRole('checkbox',{name:'Select Alyssa Tan for Vinny to check'}).check();
+ await other.getByRole('checkbox',{name:'Select Kai Chen for Vinny to check'}).check();
+ await other.getByRole('button',{name:'Move to Vinny to check (2)'}).click();
+ await expect(page.getByRole('status')).toHaveText(/Moved [0-9]+ refund lines for 2 buyers to Vinny to check\./);
+ const review=page.getByRole('region',{name:'Vinny to check',exact:true});
+ await expect(review.locator('summary').filter({hasText:'Alyssa Tan'})).toBeVisible();
+ await expect(review.locator('summary').filter({hasText:'Kai Chen'})).toBeVisible();
+ await expect(other.getByRole('checkbox',{name:'Select Jasmine Lim for Vinny to check'})).toBeVisible();
+});

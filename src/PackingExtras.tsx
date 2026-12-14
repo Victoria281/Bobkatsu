@@ -147,7 +147,48 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
  </div>;
 }
 
-export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:{id:string;display_name:string;username:string;count?:number;refund_total?:number|null;refund_amounts_pending?:number;refund_group?:RefundGroup};onOpen:()=>void;onChanged:()=>void}){
+export type RefundOverviewBuyer={id:string;display_name:string;username:string;count?:number;refund_total?:number|null;
+ refund_amounts_pending?:number;refund_group?:RefundGroup;review_count?:number};
+
+export function OtherRefundBuyers({buyers,onOpen,onChanged,onMoved,loading}:{
+ buyers:RefundOverviewBuyer[];onOpen:(buyer:RefundOverviewBuyer)=>void;onChanged:()=>void;
+ onMoved:(message:string)=>void;loading:boolean;
+}){
+ const [selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const saving=useRef(false);
+ const eligible=buyers.filter(buyer=>!!buyer.review_count).map(buyer=>buyer.id);
+ const chosen=eligible.filter(id=>selected.includes(id));
+ const move=async()=>{
+  if(saving.current||!chosen.length)return;
+  saving.current=true;setBusy(true);setError('');
+  try{
+   const result=await api('/packing-workspace/refunds/vinny-to-check','POST',{buyer_ids:chosen});
+   setSelected([]);
+   onMoved(result.lines?('Moved '+result.lines+' refund '+(result.lines===1?'line':'lines')+' for '+result.buyers+
+    ' '+(result.buyers===1?'buyer':'buyers')+' to Vinny to check.'):'No unreviewed refunds to move.');
+  }catch(reason){setError(errors(reason))}
+  finally{saving.current=false;setBusy(false)}
+ };
+ return <details className="pw-refund-group">
+  <summary>Other refunds</summary>
+  {!!eligible.length&&<div className="pw-actions pw-refund-bulk">
+   <label><input type="checkbox" checked={chosen.length===eligible.length} disabled={busy||loading}
+    onChange={event=>setSelected(event.target.checked?eligible:[])}/> Select all buyers on this page</label>
+   <button className="pw-primary" disabled={!chosen.length||busy||loading} onClick={()=>void move()}>
+    {busy?'Moving…':'Move to Vinny to check'+(chosen.length?' ('+chosen.length+')':'')}
+   </button>
+  </div>}
+  {error&&<p role="alert" className="pw-error">{error}</p>}
+  {buyers.map(buyer=><div className="pw-other-refund-buyer" key={buyer.id}>
+   {buyer.review_count?<input type="checkbox" aria-label={'Select '+(buyer.display_name||buyer.username)+' for Vinny to check'}
+    checked={selected.includes(buyer.id)} disabled={busy||loading} onChange={event=>
+     setSelected(previous=>event.target.checked?[...previous,buyer.id]:previous.filter(id=>id!==buyer.id))}/>:<span/>}
+   <RefundBuyerRow buyer={buyer} onOpen={()=>onOpen(buyer)} onChanged={onChanged}/>
+  </div>)}
+ </details>;
+}
+
+export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:RefundOverviewBuyer;onOpen:()=>void;onChanged:()=>void}){
  const [rows,setRows]=useState<RefundRow[]|null>(null),[error,setError]=useState('');
  const count=buyer.count||0;
  const pending=buyer.refund_amounts_pending||0;
