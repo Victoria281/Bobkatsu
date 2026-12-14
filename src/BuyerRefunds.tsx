@@ -141,7 +141,7 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
     <div className="pw-section-head"><h2>Refunds</h2>
      <div className="pw-actions">
      <button type="button" className="pw-button" disabled={saving||!orders.length} aria-expanded={showPicker}
-      onClick={()=>setShowPicker(value=>!value)}>Select items by hashtag</button>
+      onClick={()=>setShowPicker(value=>!value)}>Select items from orders</button>
      <button type="button" className="pw-button" onClick={addLine} disabled={saving}><Plus size={15}/> Add item</button>
      </div>
     </div>
@@ -168,16 +168,17 @@ export function BuyerRefunds({buyerId,orders,addOnOpen,refresh}:{
 function RefundItemPicker({orders,endpoint,disabled,linked,onAdd}:{
  orders:Order[];endpoint:string;disabled:boolean;linked:Set<string|null|undefined>;onAdd:(items:Item[],tag:string)=>void;
 }){
- const [tag,setTag]=useState(''),[items,setItems]=useState<Item[]>([]),[selected,setSelected]=useState<string[]>([]);
+ const [source,setSource]=useState(''),[items,setItems]=useState<Item[]>([]),[selected,setSelected]=useState<string[]>([]);
  const [loading,setLoading]=useState(false),[error,setError]=useState('');
  const request=useRef(0);
  const tags=new Map<string,string>();
  for(const order of orders)for(const hashtag of order.hashtags)tags.set(tagKey(hashtag),hashtag);
  const load=async(value:string)=>{
   const version=++request.current;
-  setTag(value);setSelected([]);setItems([]);setError('');setLoading(!!value);
+  setSource(value);setSelected([]);setItems([]);setError('');setLoading(!!value);
   if(!value)return;
-  const ids=orders.filter(order=>order.hashtags.some(hashtag=>tagKey(hashtag)===value)).map(order=>order.id);
+  const ids=value.startsWith('order:')?[value.slice(6)]:
+   orders.filter(order=>order.hashtags.some(hashtag=>tagKey(hashtag)===value.slice(4))).map(order=>order.id);
   try{
    const pages=await Promise.all(Array.from({length:Math.ceil(ids.length/100)},(_,page)=>
     api(endpoint+'/items','POST',{order_ids:ids.slice(page*100,(page+1)*100)})));
@@ -185,18 +186,27 @@ function RefundItemPicker({orders,endpoint,disabled,linked,onAdd}:{
   }catch(reason){if(request.current===version)setError(errorText(reason))}
   finally{if(request.current===version)setLoading(false)}
  };
+ const hashtag=source.startsWith('tag:')?tags.get(source.slice(4))||'':
+  orders.find(order=>'order:'+order.id===source)?.hashtags[0]||'';
  const chosen=items.filter(item=>selected.includes(item.id)&&!linked.has(item.id));
  return <fieldset className="pw-stack pw-refund-fields" disabled={disabled}>
   <legend>Choose items to refund</legend>
-  <label>Refund hashtag<select value={tag} onChange={event=>void load(event.target.value)}>
-   <option value="">Choose a hashtag</option>
-   {[...tags].map(([value,label])=><option value={value} key={value}>{label}</option>)}
+  <label>Order or hashtag<select value={source} onChange={event=>void load(event.target.value)}>
+   <option value="">Choose an order or hashtag</option>
+   <optgroup label="Orders by name">
+    {orders.map(order=><option key={order.id} value={'order:'+order.id}>
+     {order.name}{order.hashtags.length&&!order.hashtags.includes(order.name)?' · '+order.hashtags.join(', '):''}
+    </option>)}
+   </optgroup>
+   {!!tags.size&&<optgroup label="Hashtags">
+    {[...tags].map(([value,label])=><option value={'tag:'+value} key={value}>{label}</option>)}
+   </optgroup>}
   </select></label>
   {loading&&<p role="status">Loading items…</p>}
   {error&&<p role="alert" className="pw-error">{error}</p>}
-  {tag&&!loading&&!error&&!items.length&&<p className="pw-helper">No purchased items found for this hashtag.</p>}
+  {source&&!loading&&!error&&!items.length&&<p className="pw-helper">No purchased items found.</p>}
   {items.map(item=>{
-   const {cost}=linkedFields(item,tags.get(tag)||'');
+   const {cost}=linkedFields(item,hashtag);
    return <label key={item.id} className="pw-refund-pick-row">
     <input type="checkbox" disabled={linked.has(item.id)} checked={selected.includes(item.id)} onChange={event=>
      setSelected(previous=>event.target.checked?[...previous,item.id]:previous.filter(id=>id!==item.id))}/>
@@ -204,7 +214,7 @@ function RefundItemPicker({orders,endpoint,disabled,linked,onAdd}:{
      {cost?.amount?' · '+cost.currency+' '+cost.amount:''}{linked.has(item.id)?' · Already added':''}</span>
    </label>;
   })}
-  <button type="button" className="pw-button pw-review-add" disabled={!chosen.length} onClick={()=>onAdd(chosen,tags.get(tag)||'')}>
+  <button type="button" className="pw-button pw-review-add" disabled={!chosen.length} onClick={()=>onAdd(chosen,hashtag)}>
    Add selected items{chosen.length?' ('+chosen.length+')':''}
   </button>
  </fieldset>;

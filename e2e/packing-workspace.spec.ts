@@ -444,7 +444,7 @@ test('start refund tracking adds multiple hashtag items with editable prices',as
  await page.getByRole('button',{name:'Start refund tracking'}).click();
  const refunds=page.getByRole('region',{name:'Buyer refunds'});
  const picker=refunds.getByRole('group',{name:'Choose items to refund'});
- await picker.getByLabel('Refund hashtag').selectOption('thaibookfair');
+ await picker.getByLabel('Order or hashtag').selectOption('tag:thaibookfair');
  await picker.getByRole('checkbox',{name:/Acrylic stand/}).check();
  await picker.getByRole('checkbox',{name:/Photocard set/}).check();
  await picker.getByRole('button',{name:'Add selected items (2)'}).click();
@@ -456,4 +456,16 @@ test('start refund tracking adds multiple hashtag items with editable prices',as
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
  await expect(refunds.getByRole('group',{name:'Photocard set',exact:true}).getByLabel('Total refund cost')).toHaveValue('13.50');
+
+ await page.getByRole('button',{name:'Buyers',exact:true}).last().click();
+ await page.getByRole('region',{name:'Buyers',exact:true}).getByRole('button',{name:/Sarah Lee/}).click();
+ await page.getByRole('button',{name:'Start refund tracking'}).click();
+ await picker.getByLabel('Order or hashtag').selectOption({label:'Character collection'});
+ await picker.getByRole('checkbox',{name:/Character keychain/}).check();
+ await picker.getByRole('button',{name:'Add selected items (1)'}).click();
+ const namedOrderItem=refunds.getByRole('group',{name:'Refund item',exact:true});
+ await expect(namedOrderItem.getByLabel('Hashtag',{exact:true})).toHaveValue('');
+ await expect(namedOrderItem.getByLabel('Total refund cost')).toHaveValue('32');
+ await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
+ await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
 });
