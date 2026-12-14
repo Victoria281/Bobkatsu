@@ -69,12 +69,12 @@ test('staff can queue buyers, edit a shared hashtag, and track a converted refun
  await expect(page.getByRole('status')).toHaveCount(0);
  await expect(page.getByLabel('Packing status',{exact:true})).toHaveValue('find_vinny');
  await page.getByRole('button',{name:'Add hashtag'}).click();
- await page.getByRole('dialog').getByLabel('Hashtag',{exact:true}).fill('#TESTPACK');
+ await page.getByRole('dialog').getByLabel('Hashtag',{exact:true}).fill('#TEST PACK');
  await page.getByRole('dialog').getByRole('button',{name:'Save',exact:true}).click();
- await page.getByRole('checkbox',{name:/TESTPACK/}).check();
+ await page.getByRole('checkbox',{name:/TEST PACK/}).check();
  await page.getByRole('button',{name:'Load 1 order'}).click();
  await page.getByRole('button',{name:'Edit hashtag & link'}).click();
- await page.getByRole('dialog').getByLabel('Hashtag',{exact:true}).fill('#TESTPACK2');
+ await page.getByRole('dialog').getByLabel('Hashtag',{exact:true}).fill('#TEST PACK 2');
  await page.getByLabel('Spreadsheet link').fill('https://docs.google.com/spreadsheets/d/test-sheet/edit');
  await page.getByRole('dialog').getByRole('button',{name:'Save',exact:true}).click();
  await expect(page.getByRole('link',{name:'Open spreadsheet'})).toHaveAttribute('href','https://docs.google.com/spreadsheets/d/test-sheet/edit');
@@ -93,6 +93,10 @@ test('staff can queue buyers, edit a shared hashtag, and track a converted refun
  await page.locator('.pw-refund-items article').filter({hasText:'Old badge'}).locator('summary').click();
  await page.getByRole('button',{name:'Move to missing items',exact:true}).click();
  await expect(page.getByText('Old badge',{exact:true})).toHaveCount(0);
+ await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'Hashtags',exact:true}).click();
+ await page.getByRole('textbox',{name:'Search hashtags'}).fill('test pack 2');
+ await page.getByRole('button',{name:'#TEST PACK 2',exact:true}).click();
+ await expect(page.getByRole('region',{name:'Buyers under #TEST PACK 2'}).getByRole('button',{name:/Alyssa Tan/})).toBeVisible();
 });
 
 test('buyer refunds preserve a local draft and retry a Sheets save without duplicate lines',async({page})=>{

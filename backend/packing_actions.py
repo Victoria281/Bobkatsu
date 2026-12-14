@@ -225,8 +225,8 @@ def hash_value(value):
 
 
 def checked_tag(value):
-    if not re.fullmatch(r'#?[A-Za-z0-9_][A-Za-z0-9_-]{0,98}', value.strip()):
-        raise ValueError('Enter a hashtag without spaces.')
+    if not re.fullmatch(r'#?[A-Za-z0-9_][A-Za-z0-9_ -]{0,98}', value.strip()):
+        raise ValueError('Enter a hashtag using letters, numbers, spaces, underscores or hyphens.')
     return '#' + value.strip().lstrip('#')
 
 
