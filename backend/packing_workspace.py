@@ -603,7 +603,7 @@ def create_router(repo, admin):
         followups = refund_rows(db, key) if refunds else []
         day = saturday()
         stage = next((row.get('packing_stage', 'not_started') for row in active_rows(db, day) if row.get('buyer_id') == key), 'not_packing')
-        return {'buyer': buyer_info(buyer), 'orders': order_summary(db, key), 'reports': reports, 'refunds': followups, 'stage': stage, 'mmu_date': day}
+        return {'buyer': buyer_info(buyer), 'orders': order_summary(db, key), 'reports': reports, 'refunds': followups, 'stage': stage, 'mmu_date': day, 'workspace_key': workspace_key(repo)}
 
     @router.get('/buyers/{key}/refunds')
     def refunds(key: str):

@@ -137,6 +137,8 @@ test('buyer refunds preserve a local draft and retry a Sheets save without dupli
  await expect(refunds.getByRole('status')).toHaveText('Draft saved on this device');
 
  await page.reload();
+ await expect(page.getByRole('heading',{name:'Sarah Lee'})).toBeVisible();
+ await page.getByRole('button',{name:'Buyers',exact:true}).last().click();
  await openBuyer('Mika Wong');
  await expect(refunds.getByText('No refund items',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Buyers',exact:true}).last().click();
@@ -162,7 +164,7 @@ test('buyer refunds preserve a local draft and retry a Sheets save without dupli
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('alert')).toHaveText('Test lost save response');
  await page.reload();
- await openBuyer('Sarah Lee');
+ await expect(page.getByRole('heading',{name:'Sarah Lee'})).toBeVisible();
  await expect(refunds.locator('fieldset')).toHaveCount(2);
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
@@ -477,4 +479,35 @@ test('start refund tracking adds multiple hashtag items with editable prices',as
  await expect(namedOrderItem.getByLabel('Total refund cost')).toHaveValue('32');
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
+});
+
+test('buyer tabs and loaded orders survive links, refresh and browser history',async({page})=>{
+ await page.goto('/buyers/101/refunds');
+ await expect(page.getByLabel('Admin password')).toBeVisible();
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ const buyerNav=page.getByRole('navigation',{name:'Buyer sections'});
+ const workspaceNav=page.getByRole('navigation',{name:'Workspace sections'});
+ await expect(page).toHaveURL(/\/buyers\/101\/refunds$/);
+ await expect(page.getByRole('heading',{name:'Alyssa Tan'})).toBeVisible();
+ await expect(page.getByRole('region',{name:'Buyer refunds'})).toBeVisible();
+ await buyerNav.getByRole('button',{name:'Packing'}).click();
+ await expect(page).toHaveURL(/\/buyers\/101\/packing$/);
+ await page.getByRole('checkbox',{name:/thaibookfair/i}).check();
+ await page.getByRole('button',{name:'Load 1 order'}).click();
+ await expect(page).toHaveURL(/\/buyers\/101\/packing\?order=b1$/);
+ await expect(page.locator('.pw-loaded').getByText('Acrylic stand',{exact:true})).toBeVisible();
+ await page.reload();
+ await expect(page.locator('.pw-loaded').getByText('Acrylic stand',{exact:true})).toBeVisible();
+ await buyerNav.getByRole('button',{name:'Refunds',exact:true}).click();
+ await expect(page).toHaveURL(/\/buyers\/101\/refunds\?order=b1$/);
+ await page.goBack();
+ await expect(page.locator('.pw-loaded').getByText('Acrylic stand',{exact:true})).toBeVisible();
+ await page.goForward();
+ await expect(page.getByRole('region',{name:'Buyer refunds'})).toBeVisible();
+ await workspaceNav.getByRole('button',{name:'Hashtags',exact:true}).click();
+ await page.getByRole('button',{name:'#thaibookfair',exact:true}).click();
+ await expect(page).toHaveURL(/\/hashtags\?hashtag=%23thaibookfair$/);
+ await page.reload();
+ await expect(page.getByRole('region',{name:'Buyers under #thaibookfair'}).getByRole('button',{name:/Alyssa Tan/})).toBeVisible();
 });
