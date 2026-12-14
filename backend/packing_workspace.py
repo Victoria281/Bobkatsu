@@ -1,6 +1,7 @@
 """Scoped reads and explicit saves for the buyer-first packing workspace."""
 import os
 from collections import defaultdict
+from decimal import Decimal
 from typing import Literal
 
 import requests
@@ -78,6 +79,79 @@ def queue_hashtag_refunds(db, hashtag, body):
         reference = next(tag for tag in order['hashtags'] if hash_value(tag) == hash_value(hashtag))
         created += queue_packing_refund(db, item['buyer_id'], item['id'], line, reference=reference)['created']
     return {'created': created, 'already_queued': len(body.lines) - created}
+
+
+class ReopenPacking(Strict):
+    order_id: str
+    item_id: str | None = None
+    hashtag: str | None = Field(default=None, max_length=100)
+
+
+class PackingPrice(Strict):
+    revision: int
+    total: float = Field(ge=0, le=100_000_000, allow_inf_nan=False)
+
+
+def reopenable_quantity(item):
+    return sum((item.get('allocations') or {}).get(state, 0) for state in ('packed', 'received'))
+
+
+def reopen_packing(db, buyer_id, body):
+    buyer = get({'Buyers': visible(db['Buyers'])}, 'Buyers', buyer_id)
+    order = get({'Master_Bills': visible(db['Master_Bills'])}, 'Master_Bills', body.order_id)
+    order_ids = {order['id']}
+    if body.hashtag and not body.item_id:
+        matching = hashtag_orders(db, body.hashtag)
+        if order['id'] not in matching:
+            raise ValueError('The order no longer belongs to this hashtag.')
+        order_ids = set(matching)
+    order_ids -= set(buyer.get('packing_hidden_orders') or [])
+    bills = [row for row in visible(db['Buyer_Bills']) if row.get('buyer_id') == buyer_id
+             and row.get('master_bill_id') in order_ids]
+    items = [row for row in visible(db['Items']) if row.get('buyer_id') == buyer_id
+             and row.get('master_bill_id') in order_ids]
+    if body.item_id:
+        items = [row for row in items if row['id'] == body.item_id]
+        if not items:
+            raise ValueError('The item does not belong to this buyer order.')
+    elif not bills and not items:
+        raise ValueError('The order does not belong to this buyer.')
+    changed = {}
+    for item in items:
+        quantities = work_quantities(item)
+        if not reopenable_quantity(item) and not quantities.get('packed'):
+            continue
+        old_revision = item['revision']
+        for state in ('packed', 'received'):
+            quantity = item['allocations'].get(state, 0)
+            if quantity:
+                transition(db, item, 'pending', quantity, from_status=state, notes='Reopened for packing')
+        item.update(packing_work_status='pending', packing_work_quantities={
+            key: value for key, value in quantities.items() if key != 'packed'
+        }, packing_work_updated_at=now())
+        if old_revision == item['revision']:
+            item['revision'] += 1
+        changed[item['id']] = {'from_revision': old_revision, 'revision': item['revision']}
+    if not body.item_id:
+        for bill in bills:
+            if bill.get('collection_status') == 'collected':
+                bill.update(collection_status='pending', collection_basis=None, collected_at=None,
+                            collected_on=None, collection_packing_id=None, revision=bill['revision']+1)
+    return {'items': changed}
+
+
+def save_packing_price(db, buyer_id, item_id, body):
+    item = get({'Items': visible(db['Items'])}, 'Items', item_id)
+    if item['buyer_id'] != buyer_id:
+        raise ValueError('The item does not belong to this buyer.')
+    if item['revision'] != body.revision:
+        raise HTTPException(409, 'The item changed. Reload the order before saving its price.')
+    total = Decimal(str(body.total))
+    item.update(line_total=float(total), unit_price=float(total / item['ordered_quantity']),
+                revision=item['revision']+1)
+    add(db, 'Status_History', item_id=item_id, to_status='price_edit', quantity=0,
+        notes='Order price entered in packing', changed_at=now(), item_revision_after=item['revision'])
+    return {'revision': item['revision']}
 
 
 class Quantities(Strict):
@@ -201,6 +275,9 @@ def selected_items(db, buyer_id, order_ids):
         'pack_quantity': max(0, available(item) - legacy[item['id']]),
         'refund_pending_quantity': item['allocations'].get('pending_refund', 0) + legacy[item['id']],
         'refund_queued': item['id'] in queued,
+        'reopenable_quantity': reopenable_quantity(item),
+        'unit_price': item.get('unit_price'), 'line_total': item.get('line_total'),
+        'currency': item.get('currency') or 'SGD',
         'quantities': trim_packing_work(item, max(0, available(item) - legacy[item['id']])),
         'drive_url': (f"https://drive.google.com/open?id={item['tracker_drive_photo_id']}"
                       if item.get('tracker_drive_photo_id') and item['tracker_drive_photo_id'].replace('-', '').replace('_', '').isalnum()
@@ -540,6 +617,14 @@ def create_router(repo, admin):
     def items(key: str, body: OrderSelection):
         db = repo.read_tables('Items', 'Buyer_Followups')
         return {'items': selected_items(db, key, set(body.order_ids))}
+
+    @router.post('/buyers/{key}/reopen')
+    def reopen(key: str, body: ReopenPacking):
+        return repo.mutate(lambda db: reopen_packing(db, key, body))
+
+    @router.put('/buyers/{key}/items/{item}/price')
+    def item_price(key: str, item: str, body: PackingPrice):
+        return repo.mutate(lambda db: save_packing_price(db, key, item, body))
 
     @router.put('/buyers/{key}')
     def save(key: str, body: PackingSave):

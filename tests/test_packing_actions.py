@@ -293,3 +293,25 @@ def test_hashtag_refund_batch_rolls_back_if_an_item_is_outside_the_hashtag(tmp_p
     with pytest.raises(ValueError, match='no longer belongs'):
         repo.mutate(lambda data: queue_hashtag_refunds(data, '#ThaiBookFair', batch))
     assert repo.snapshot() == db
+
+
+def test_reopen_packing_by_item_and_hashtag_preserves_protected_units():
+    from backend.packing_workspace import ReopenPacking, reopen_packing
+
+    db = empty()
+    add(db, 'Buyers', id='buyer')
+    add(db, 'Buyers', id='other')
+    for order_id in ('first', 'second'):
+        add(db, 'Master_Bills', id=order_id, hashtags=['#CF23'])
+    a = add(db, 'Items', id='a', buyer_id='buyer', master_bill_id='first',
+            ordered_quantity=4, allocations={'received': 2, 'refunded': 1, 'pending_refund': 1})
+    b = add(db, 'Items', buyer_id='buyer', master_bill_id='second',
+            ordered_quantity=1, allocations={'packed': 1})
+    c = add(db, 'Items', buyer_id='other', master_bill_id='first',
+            ordered_quantity=1, allocations={'received': 1})
+    reopen_packing(db, 'buyer', ReopenPacking(order_id='first', item_id='a'))
+    assert a['allocations'] == {'received': 0, 'pending': 2, 'refunded': 1, 'pending_refund': 1}
+    assert b['allocations'] == {'packed': 1}
+    reopen_packing(db, 'buyer', ReopenPacking(order_id='first', hashtag='CF23'))
+    assert b['allocations'] == {'packed': 0, 'pending': 1}
+    assert c['allocations'] == {'received': 1}

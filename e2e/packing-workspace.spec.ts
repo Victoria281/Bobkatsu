@@ -389,3 +389,49 @@ test('billing sync shows progress cards and submits hashtag and item edits toget
  await expect(review.getByRole('status')).toHaveText('Review saved.');
  expect(await page.locator('body').evaluate(element=>element.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test('reopen a done item or hashtag and show saved prices',async({page})=>{
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ const buyer=page.getByRole('region',{name:'Buyers',exact:true}).getByRole('button',{name:/Kai Chen/});
+ await expect(buyer).toBeVisible();
+ const session=await (await page.request.get('/api/auth/session')).json();
+ const headers={'X-CSRF-Token':session.csrf};
+ const bill=await (await page.request.post('/api/bills',{headers,data:{bill_name:'Reopen fixture',hashtags:['#REOPEN']}})).json();
+ const create=async(name:string)=>{
+  const response=await page.request.post('/api/items',{headers,data:{
+   buyer_id:'104',master_bill_id:bill.id,item_name:name,ordered_quantity:2,
+  }});
+  expect(response.ok(),await response.text()).toBe(true);
+  return response.json();
+ };
+ const first=await create('First piece');
+ const second=await create('Second piece');
+ const review=await page.request.put('/api/packing-workspace/buyers/104',{headers,data:{changes:[
+  {id:first.id,revision:first.revision,status:'packed'},{id:second.id,revision:second.revision,status:'packed'},
+ ]}});
+ expect(review.ok(),await review.text()).toBe(true);
+ const finish=await page.request.post('/api/packing-workspace/buyers/104/finish',{headers,data:{
+  order_ids:[bill.id],message_id:871672,text:'Demo packing delivery',
+ }});
+ expect(finish.ok()).toBe(true);
+ await buyer.click();
+ await page.locator('.pw-done summary').click();
+ await page.getByRole('checkbox',{name:/REOPEN/}).check();
+ await page.getByRole('button',{name:'Load 1 order'}).click();
+ const a=page.locator('.pw-item').filter({hasText:'First piece'});
+ const b=page.locator('.pw-item').filter({hasText:'Second piece'});
+ await a.getByRole('button',{name:'Add price'}).click();
+ const price=page.getByRole('dialog',{name:'Add item price'});
+ await price.getByLabel('Total price (SGD)').fill('9.50');
+ await price.getByRole('button',{name:'Save price'}).click();
+ await expect(a.getByText(/Total .*9\.50.*4\.75 each/)).toBeVisible();
+ page.once('dialog',dialog=>dialog.accept());
+ await a.getByRole('button',{name:'Mark First piece not packed'}).click();
+ await expect(a.getByText('2 pending',{exact:true})).toBeVisible();
+ await expect(b.getByText('No quantity left to pack')).toBeVisible();
+ page.once('dialog',dialog=>dialog.accept());
+ await page.getByRole('button',{name:'Mark #REOPEN not packed'}).click();
+ await expect(b.getByText('2 pending',{exact:true})).toBeVisible();
+});

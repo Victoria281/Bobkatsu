@@ -16,7 +16,7 @@ const tabs:Record<Tab,string>={buyers:'Buyers',hashtags:'Hashtags',missing:'Miss
 type Order={id:string;name:string;hashtags:string[];done:boolean;spreadsheet_url:string};
 type Quantities=Partial<Record<Exclude<Status,"pending">,number>>;
 const quantityStatuses=["packed","unable_to_find","find_vinny","not_secured"] as const;
-type Item={id:string;name:string;order_id:string;quantity:number;variation:string;pack_quantity:number;refund_pending_quantity:number;quantities:Quantities;revision:number;status:Status;drive_url:string};
+type Item={id:string;name:string;order_id:string;quantity:number;variation:string;pack_quantity:number;refund_pending_quantity:number;reopenable_quantity:number;unit_price:number|null;line_total:number|null;currency:string;quantities:Quantities;revision:number;status:Status;drive_url:string};
 type Addition={id:string;name:string;order_id:string;quantity:number;status:Status;drive_url?:string};
 type Change={id:string;revision:number;status:Status;quantities?:Quantities};
 type Draft={changes:Change[];additions:Addition[];message:string;receipt?:{message_id:number;order_ids:string[];text:string;mmu_date?:string}};
@@ -26,6 +26,9 @@ type Report=ReportEdit&{reference:string;description:string;status:string;drive_
 const emptyDraft=():Draft=>({changes:[],additions:[],message:''});
 const matches=(value:string,query:string)=>value.toLowerCase().replace(/^#/,'').includes(query.trim().toLowerCase().replace(/^#/,''));
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
+const formatPrice=(amount:number,currency:string)=>new Intl.NumberFormat('en-SG',{
+ style:'currency',currency:/^[a-z]{3}$/i.test(currency)?currency:'SGD',maximumFractionDigits:4,
+}).format(amount);
 const sheetUrl=(url:string)=>/^https:\/\/(?:docs|drive)\.google\.com\//i.test(url)?url:'';
 
 export function PackingWorkspace(){
@@ -129,6 +132,7 @@ function BuyerOrders({buyer,workspace,initialQuery,startOnRefunds,returnLabel,on
  const work=useRef(false);
  const [stage,setStage]=useState<PackingStage>('not_packing'),[mmuDate,setMmuDate]=useState(''),[followUp,setFollowUp]=useState(!!buyer.follow_up);
  const [modal,setModal]=useState<'hashtag'|null>(null),[editing,setEditing]=useState<Order|null>(null);
+ const [priceItem,setPriceItem]=useState<Item|null>(null),[price,setPrice]=useState('');
  const [refundItem,setRefundItem]=useState<Item|null>(null),[refundQuantity,setRefundQuantity]=useState(1);
  const [tag,setTag]=useState(''),[sheet,setSheet]=useState(''),[modalError,setModalError]=useState('');
  const [profileTab,setProfileTab]=useState(startOnRefunds?'refunds':'packing');
@@ -184,6 +188,30 @@ function BuyerOrders({buyer,workspace,initialQuery,startOnRefunds,returnLabel,on
   if(!ids.length)return;
   const result=await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+'/items','POST',{order_ids:ids});
   setItems(result.items);setLoaded(ids);
+ };
+ const keepPackingDraft=(next:Draft)=>{
+  setDraft(next);
+  try{if(localStorage.getItem(key))localStorage.setItem(key,JSON.stringify(next))}
+  catch{setError('Saved to Google Sheets. The local packing draft could not be updated.')}
+ };
+ const reopen=(order:Order,item?:Item)=>{
+  const hashtag=item?undefined:order.hashtags[0];
+  const target=item?.name||hashtag||order.name;
+  if(!window.confirm('Mark '+target+' as not packed for '+(buyer.display_name||buyer.username)+'? Packed or collected units will return to Pending.'))return;
+  void run('Reopening for packing…',async()=>{
+   const result=await api(endpoint+'/reopen','POST',{order_id:order.id,item_id:item?.id,hashtag});
+   const targetOrders=new Set(orders.filter(entry=>entry.id===order.id||hashtag&&entry.hashtags.some(tag=>tag.toLowerCase()===hashtag.toLowerCase())).map(entry=>entry.id));
+   keepPackingDraft({...draft,changes:draft.changes.map(change=>{
+    const updated=result.items[change.id];
+    const loadedItem=items.find(row=>row.id===change.id);
+    if(!updated&&(!loadedItem||(item?loadedItem.id!==item.id:!targetOrders.has(loadedItem.order_id))))return change;
+    const {packed,...other}=loadedItem?quantities(loadedItem):change.quantities||{};
+    return {...change,status:'pending',quantities:other,
+     revision:updated?.from_revision===change.revision?updated.revision:change.revision};
+   })});
+   setNotice('Returned to Pending.');
+   await summary();await loadItems(loaded);
+  });
  };
  const saveLocally=()=>run('Saving draft…',async()=>{
   localStorage.setItem(key,JSON.stringify(draft));setNotice('Draft saved on this device.');
@@ -319,11 +347,21 @@ function BuyerOrders({buyer,workspace,initialQuery,startOnRefunds,returnLabel,on
   </details>
   {loadedOrders.map(order=><section className="pw-card pw-loaded" key={order.id}>
    <div className="pw-section-head"><div><h2>{order.hashtags.join(' · ')||order.name}</h2>{order.hashtags.length>0&&<p>{order.name}</p>}</div>
-    <div className="pw-actions">{sheetUrl(order.spreadsheet_url)&&<a className="pw-button" href={order.spreadsheet_url} target="_blank" rel="noreferrer">Open spreadsheet <ExternalLink size={15}/></a>}<button className="pw-button" disabled={!!busy} onClick={()=>openOrder(order)}>Edit hashtag &amp; link</button></div></div>
+    <div className="pw-actions">{sheetUrl(order.spreadsheet_url)&&<a className="pw-button" href={order.spreadsheet_url} target="_blank" rel="noreferrer">Open spreadsheet <ExternalLink size={15}/></a>}<button className="pw-button" disabled={!!busy} onClick={()=>openOrder(order)}>Edit hashtag &amp; link</button>
+    {(order.done||items.some(item=>item.order_id===order.id&&(item.reopenable_quantity>0||!!quantities(item).packed)))&&
+     <button className="pw-button" disabled={!!busy||!!draft.receipt} onClick={()=>reopen(order)}>Mark {order.hashtags[0]||'order'} not packed</button>}
+   </div></div>
    {items.filter(item=>item.order_id===order.id).map(item=><div className="pw-item" key={item.id}>
     <div><strong>{item.name}</strong><small>{[item.variation,'× '+item.quantity].filter(Boolean).join(' · ')}</small>
+     {item.line_total!=null||item.unit_price!=null?<small>
+      {item.line_total!=null&&<>Total {formatPrice(item.line_total,item.currency)}</>}
+      {item.unit_price!=null&&<>{item.line_total!=null?' · ':''}{formatPrice(item.unit_price,item.currency)} each</>}
+     </small>:<button className="pw-button pw-item-price" disabled={!!busy} onClick={()=>{setError('');setPrice('');setPriceItem(item)}}>Add price</button>}
      {item.drive_url&&<DrivePicture url={item.drive_url}/>}</div>
     <div className="pw-packing-controls">
+     {(item.reopenable_quantity>0||!!quantities(item).packed)&&
+      <button className="pw-button pw-item-price" disabled={!!busy||!!draft.receipt}
+       aria-label={'Mark '+item.name+' not packed'} onClick={()=>reopen(order,item)}>Mark item not packed</button>}
      {item.refund_pending_quantity>0&&<strong className="pw-refund-pending">Refund pending · {item.refund_pending_quantity}</strong>}
      {item.pack_quantity>0?<>
       <div className="pw-packing-progress"><strong>{item.pack_quantity-Object.values(quantities(item)).reduce((a,b)=>a+b,0)} pending</strong>
@@ -416,6 +454,24 @@ function BuyerOrders({buyer,workspace,initialQuery,startOnRefunds,returnLabel,on
     <button className="pw-button" type="button" onClick={()=>setReportEdit({...reportEdit,lines:[...reportEdit.lines,{id:crypto.randomUUID(),name:'',quantity:1,status:'pending'}]})}>Add item line</button>
     <button className="pw-primary" disabled={!!busy}>Save missing report</button>
     {error&&<p role="alert">{error}</p>}
+   </form>
+  </WorkspaceModal>}
+  {priceItem&&<WorkspaceModal title="Add item price" onClose={()=>{if(!busy)setPriceItem(null)}}>
+   <form className="pw-stack" onSubmit={event=>{
+    event.preventDefault();
+    void run('Saving price…',async()=>{
+     const result=await api(endpoint+'/items/'+encodeURIComponent(priceItem.id)+'/price','PUT',{revision:priceItem.revision,total:Number(price)});
+     keepPackingDraft({...draft,changes:draft.changes.map(change=>change.id===priceItem.id&&change.revision===priceItem.revision?
+      {...change,revision:result.revision}:change)});
+     setPriceItem(null);setNotice('Item price saved.');
+     await loadItems(loaded);
+    });
+   }}>
+    <p>{priceItem.name} · {priceItem.quantity} ordered</p>
+    <label>Total price ({priceItem.currency})<input required type="number" min={0} max={100000000} step="0.0001"
+     value={price} disabled={!!busy} onChange={event=>setPrice(event.target.value)}/></label>
+    <button className="pw-primary" disabled={!!busy}>Save price</button>
+    {error&&<p className="pw-error" role="alert">{error}</p>}
    </form>
   </WorkspaceModal>}
   {refundItem&&<WorkspaceModal title="Send for refund" onClose={()=>{if(!busy)setRefundItem(null)}}>
