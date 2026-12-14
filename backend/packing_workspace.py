@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .domain import add, get, now, stable, transition
 from .importer import import_item
-from .packing_actions import (PackingRefund, RefundEdits, active_rows, can_delete_refund, hash_value, packing_capacity,
+from .packing_actions import (PackingRefund, RefundEdits, active_rows, can_delete_refund, hash_value, linked_refund_cost, packing_capacity,
                               queue_packing_refund, register_actions,
                               saturday, save_refund_lines, set_stage, trim_packing_work)
 
@@ -181,6 +181,12 @@ class ItemAddition(Strict):
     quantity: int = Field(ge=1, le=10000)
     status: PackingStatus = 'pending'
     drive_url: str = Field(default='', max_length=2000)
+    line_total: float | None = Field(default=None, ge=0, le=100_000_000, allow_inf_nan=False)
+
+
+class DraftItemRefund(Strict):
+    item: ItemAddition
+    quantity: int = Field(ge=1, le=10000)
 
 
 class PackingSave(Strict):
@@ -325,7 +331,8 @@ def apply_save(db, buyer_id, body):
         bill = matches[0] if matches else add(db, 'Buyer_Bills', buyer_id=buyer_id, master_bill_id=entry.order_id,
                                              source_message_id=None, billing_date=now(), review_status='verified')
         item = import_item(db, bill, {'item_name': name, 'variation': '', 'ordered_quantity': entry.quantity,
-                                    'unit_price': None, 'line_total': None}, key, None)
+                                    'unit_price': entry.line_total / entry.quantity if entry.line_total is not None else None,
+                                    'line_total': entry.line_total}, key, None)
         if entry.drive_url and not safe_drive_link(entry.drive_url):
             raise ValueError('Use an HTTPS Google Drive link for item photos.')
         item.update(verified=True, packing_work_status=entry.status, packing_work_updated_at=now(),
@@ -381,8 +388,13 @@ def refund_rows(db, key):
         currency = (row.get('currency') or 'SGD') if is_legacy else 'SGD'
         amount = refund_amount(row, is_legacy)
         quantity = row.get('refund_quantity') or sum(q['quantity'] for q in row.get('item_quantities') or []) or 1
+        order_cost = None
+        if (item and row.get('packing_refund_item') == item['id'] and amount is None
+                and row.get('original_amount') is None and status in ('pending', 'in_progress', 'open')):
+            order_cost = linked_refund_cost(item, quantity)
         rows.append({
             'id': row['id'], 'revision': row['revision'], 'status': status,
+            'order_cost': order_cost,
             'editable': status in ('pending', 'partial', 'in_progress', 'open'),
             'in_overview': refund_in_overview(row, is_legacy),
             'description': row.get('description') or item.get('item_name') or order.get('bill_name') or row.get('reason') or '',
@@ -624,6 +636,14 @@ def create_router(repo, admin):
     def items(key: str, body: OrderSelection):
         db = repo.read_tables('Items', 'Buyer_Followups')
         return {'items': selected_items(db, key, set(body.order_ids))}
+
+    @router.post('/buyers/{key}/draft-item-refund')
+    def draft_item_refund(key: str, body: DraftItemRefund):
+        def save_and_queue(db):
+            apply_save(db, key, PackingSave(additions=[body.item]))
+            item_id = stable('packing-workspace-item', key, body.item.order_id, body.item.id)
+            return queue_packing_refund(db, key, item_id, PackingRefund(quantity=body.quantity))
+        return repo.mutate(save_and_queue)
 
     @router.post('/buyers/{key}/reopen')
     def reopen(key: str, body: ReopenPacking):

@@ -8,7 +8,7 @@ type RefundItem={id:string;name:string;variation:string;quantity:number;pack_qua
 type RefundOrder={id:string;name:string;items:RefundItem[]};
 type Buyer={id:string;display_name:string;username:string;orders:RefundOrder[]};
 type HashtagResults={buyers:Buyer[];total:number};
-type Addition={buyerId:string;orderId:string;id:string;name:string;quantity:number};
+type Addition={buyerId:string;orderId:string;id:string;name:string;quantity:number;cost:string};
 
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 const PAGE_SIZE=40;
@@ -63,7 +63,7 @@ export function HashtagRefunds(){
     {buyer.orders.map(order=><div key={order.id}>
      <div className="pw-batch-order"><strong>{order.name}</strong>
       <button className="pw-button" disabled={!!busy} onClick={()=>{
-       setError('');setAddition({buyerId:buyer.id,orderId:order.id,id:crypto.randomUUID(),name:'',quantity:1});
+       setError('');setAddition({buyerId:buyer.id,orderId:order.id,id:crypto.randomUUID(),name:'',quantity:1,cost:''});
       }} aria-label={'Add item for '+(buyer.display_name||buyer.username)+' in '+order.name}><Plus size={15}/> Add item</button>
      </div>
      {!order.items.length&&<p className="pw-helper">No imported items.</p>}
@@ -98,6 +98,7 @@ export function HashtagRefunds(){
      const {buyerId,...item}=addition;
      await api('/packing-workspace/buyers/'+encodeURIComponent(buyerId),'PUT',{additions:[{
       id:item.id,order_id:item.orderId,name:item.name,quantity:item.quantity,
+      line_total:item.cost===''?undefined:Number(item.cost),
      }]});
      setAddition(null);setNotice('Item added to the order.');
      await refresh(hashtag,offset);
@@ -107,6 +108,8 @@ export function HashtagRefunds(){
      onChange={event=>setAddition({...addition,name:event.target.value})}/></label>
     <label>Quantity<input type="number" min={1} max={10000} required disabled={!!busy} value={addition.quantity||''}
      onChange={event=>setAddition({...addition,quantity:Number(event.target.value)})}/></label>
+    <label>Total cost (SGD)<input type="number" min="0" max="100000000" step="0.0001" disabled={!!busy} value={addition.cost}
+     onChange={event=>setAddition({...addition,cost:event.target.value})} placeholder="Optional"/></label>
     <button className="pw-primary" disabled={!!busy}>{busy||'Save item'}</button>
     {error&&<p className="pw-error" role="alert">{error}</p>}
    </form>

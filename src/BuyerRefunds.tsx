@@ -284,6 +284,9 @@ function RefundFields({fields,row,orders,endpoint,disabled,onChange,onRemove}:{
     {Object.entries(refundReasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}
    </select>
   </div>
+  {row?.order_cost&&!cost.amount&&<button type="button" className="pw-button" onClick={()=>changeCost(row.order_cost!)}>
+   Use order price ({row.order_cost.currency} {row.order_cost.amount})
+  </button>}
   <details className="pw-refund-line-details" open={!row&&!fields.item_id||undefined} onInvalid={event=>{event.currentTarget.open=true}}>
    <summary>Details{fields.urgent?' · Urgent':''}{fields.workflow!=='none'?' · '+refundWorkflow[fields.workflow]:''}{cost.currency!=='SGD'?' · '+cost.currency:''}</summary>
    <div className="pw-stack">

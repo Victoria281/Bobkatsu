@@ -2,7 +2,7 @@
 import os
 import re
 from datetime import datetime, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO
 from typing import Literal
 from uuid import UUID
@@ -107,6 +107,25 @@ class PackingRefund(Body):
     quantity: int = Field(ge=1, le=1_000_000)
 
 
+def linked_refund_cost(item, quantity):
+    currency = str(item.get('currency') or 'SGD').strip().upper()
+    if not re.fullmatch(r'[A-Z]{3}', currency) or not quantity or not item.get('ordered_quantity'):
+        return None
+    try:
+        if item.get('line_total') is not None:
+            value = Decimal(str(item['line_total'])) * quantity / item['ordered_quantity']
+        elif item.get('unit_price') is not None:
+            value = Decimal(str(item['unit_price'])) * quantity
+        else:
+            return None
+        if not value.is_finite() or not 0 <= value < 10**10:
+            return None
+        amount = value.quantize(Decimal('0.01') if currency == 'SGD' else Decimal('0.0001'), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None
+    return {'currency': currency, 'amount': str(amount), 'rate': None}
+
+
 def queue_packing_refund(db, buyer_id, item_id, body, *, reference=None):
     from .buyer_workflows import save_followup
 
@@ -129,11 +148,16 @@ def queue_packing_refund(db, buyer_id, item_id, body, *, reference=None):
     if body.quantity > packing_capacity(item):
         raise ValueError('Refund quantity exceeds the remaining packing quantity.')
     order = get(db, 'Master_Bills', item['master_bill_id'])
+    cost = linked_refund_cost(item, body.quantity)
     row = save_followup(db, buyer, {
         'description': item['item_name'], 'kind': 'refund', 'item_ids': [item_id],
         'reference': reference or (order.get('hashtags') or [''])[0], 'whole_order': False, 'amount': None, 'notes': '',
         'item_quantities': [{'item_id': item_id, 'quantity': body.quantity}],
     })
+    if cost:
+        row.update(original_amount=cost['amount'], original_currency=cost['currency'])
+        if cost['currency'] == 'SGD':
+            row.update(amount=float(cost['amount']), sgd_rate='1')
     reserve_refund_quantity(db, item, body.quantity)
     row.update(packing_refund_item=item_id, refund_quantity=body.quantity, packing_refund_reserved=body.quantity)
     return {'created': True}

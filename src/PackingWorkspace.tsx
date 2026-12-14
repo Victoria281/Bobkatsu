@@ -18,7 +18,7 @@ type Order={id:string;name:string;hashtags:string[];done:boolean;spreadsheet_url
 type Quantities=Partial<Record<Exclude<Status,"pending">,number>>;
 const quantityStatuses=["packed","unable_to_find","find_vinny","not_secured"] as const;
 type Item={id:string;name:string;order_id:string;quantity:number;variation:string;pack_quantity:number;refund_pending_quantity:number;reopenable_quantity:number;unit_price:number|null;line_total:number|null;currency:string;quantities:Quantities;revision:number;status:Status;drive_url:string};
-type Addition={id:string;name:string;order_id:string;quantity:number;status:Status;drive_url?:string};
+type Addition={id:string;name:string;order_id:string;quantity:number;status:Status;drive_url?:string;line_total?:number};
 type Change={id:string;revision:number;status:Status;quantities?:Quantities};
 type Draft={changes:Change[];additions:Addition[];message:string;receipt?:{message_id:number;order_ids:string[];text:string;mmu_date?:string}};
 type ReportLine={id:string;name:string;quantity:number;status:'pending'|'packed'|'passed'};
@@ -164,13 +164,13 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
  const [orders,setOrders]=useState(initial.orders),[reports,setReports]=useState(initial.reports),[items,setItems]=useState<Item[]>([]);
  const [query,setQuery]=useState(initialQuery),[selected,setSelected]=useState<string[]>([]),[loaded,setLoaded]=useState<string[]>([]);
  const [busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const [adding,setAdding]=useState(''),[itemName,setItemName]=useState(''),[qty,setQty]=useState(1),[driveLink,setDriveLink]=useState('');
+ const [adding,setAdding]=useState(''),[itemName,setItemName]=useState(''),[qty,setQty]=useState(1),[itemCost,setItemCost]=useState(''),[driveLink,setDriveLink]=useState('');
  const [telegram,setTelegram]=useState(false),[sent,setSent]=useState(false),[composerOpen,setComposerOpen]=useState(!!draft.message);
  const work=useRef(false);
  const [stage,setStage]=useState(initial.stage),[mmuDate,setMmuDate]=useState(initial.mmu_date),[followUp,setFollowUp]=useState(!!buyer.follow_up);
  const [modal,setModal]=useState<'hashtag'|null>(null),[editing,setEditing]=useState<Order|null>(null);
  const [priceItem,setPriceItem]=useState<Item|null>(null),[price,setPrice]=useState('');
- const [refundItem,setRefundItem]=useState<Item|null>(null),[refundQuantity,setRefundQuantity]=useState(1);
+ const [refundItem,setRefundItem]=useState<Item|Addition|null>(null),[refundQuantity,setRefundQuantity]=useState(1);
  const [tag,setTag]=useState(''),[sheet,setSheet]=useState(''),[modalError,setModalError]=useState('');
  const [openedRefunds,setOpenedRefunds]=useState(profileTab==='refunds'),[addRefund,setAddRefund]=useState(0);
  const [refundRefresh,setRefundRefresh]=useState(0);
@@ -443,23 +443,28 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
     </div>
    </div>)}
    {draft.additions.filter(item=>item.order_id===order.id).map(item=><div className="pw-item" key={item.id}>
-    <div><strong>{item.name}</strong><small>× {item.quantity} · Draft item</small>{item.drive_url&&<DrivePicture url={item.drive_url}/>}</div>
+    <div><strong>{item.name}</strong><small>× {item.quantity} · Draft item{item.line_total!=null?' · '+formatPrice(item.line_total,'SGD'):''}</small>{item.drive_url&&<DrivePicture url={item.drive_url}/>}</div>
     <select aria-label={'Packing status for '+item.name} disabled={!!busy} value={item.status} onChange={event=>{
      const value=event.target.value as Status;
      setDraft(previous=>({...previous,additions:previous.additions.map(row=>row.id===item.id?{...row,status:value}:row)}));
     }}>{Object.entries(statuses).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select>
+    <button className="pw-button" disabled={!!busy||!!draft.receipt} aria-label={'Send '+item.name+' for refund'} onClick={()=>{
+     setRefundItem(item);setRefundQuantity(1);setError('');
+    }}>Send for refund</button>
     <button className="pw-button" disabled={!!busy} onClick={()=>setDraft(previous=>({...previous,additions:previous.additions.filter(row=>row.id!==item.id)}))}>Remove</button>
    </div>)}
    {adding===order.id?<form className="pw-item-form" onSubmit={event=>{
     event.preventDefault();if(!itemName.trim()||!Number.isInteger(qty)||qty<1)return;
     if(driveLink.trim()&&!sheetUrl(driveLink.trim())){setError('Enter a Google Drive photo link.');return}
-    setDraft(previous=>({...previous,additions:[...previous.additions,{id:crypto.randomUUID(),order_id:order.id,name:itemName.trim(),quantity:qty,status:'pending',drive_url:driveLink.trim()}]}));setAdding('');setItemName('');setQty(1);setDriveLink('');
+    setDraft(previous=>({...previous,additions:[...previous.additions,{id:crypto.randomUUID(),order_id:order.id,name:itemName.trim(),quantity:qty,status:'pending',drive_url:driveLink.trim(),line_total:itemCost===''?undefined:Number(itemCost)}]}));setAdding('');setItemName('');setQty(1);setItemCost('');setDriveLink('');
    }}><label>Item name<input value={itemName} maxLength={500} onChange={event=>setItemName(event.target.value)} required/></label>
     <label>Quantity<input type="number" min="1" max="10000" value={qty} onChange={event=>setQty(Number(event.target.value))} required/></label>
+    <label>Total cost (SGD)<input type="number" min="0" max="100000000" step="0.0001" value={itemCost}
+     onChange={event=>setItemCost(event.target.value)} placeholder="Optional"/></label>
     <label>Google Drive photo link<input type="url" value={driveLink} onChange={event=>setDriveLink(event.target.value)} placeholder="Optional"/></label>
     <label className="pw-photo-drop" onDragOver={event=>event.preventDefault()} onDrop={event=>{event.preventDefault();void uploadDrive(event.dataTransfer.files[0])}}>Choose or drop a photo<input type="file" accept="image/jpeg,image/png" disabled={!!busy} onChange={event=>void uploadDrive(event.target.files?.[0])}/></label>
     <button className="pw-primary" disabled={!!busy}>Add to draft</button><button type="button" className="pw-button" onClick={()=>setAdding('')}>Cancel</button></form>
-   :<button className="pw-button pw-add" disabled={!!busy} onClick={()=>{setAdding(order.id);setItemName('');setQty(1);setDriveLink('')}}><Plus size={17}/> Add items</button>}
+   :<button className="pw-button pw-add" disabled={!!busy} onClick={()=>{setAdding(order.id);setItemName('');setQty(1);setItemCost('');setDriveLink('')}}><Plus size={17}/> Add items</button>}
   </section>)}
   {(reports.some(report=>report.lines.some(line=>line.status==='packed'))||loaded.length>0||draft.changes.length>0||draft.additions.length>0||!!draft.message)&&<section className="pw-card pw-save">
    <div className="pw-actions"><button className="pw-button" disabled={!!busy} onClick={saveLocally}>Save locally</button>
@@ -535,6 +540,15 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
    <form className="pw-stack" onSubmit={event=>{
     event.preventDefault();
     void run('Sending to Refunds…',async()=>{
+     if(!('pack_quantity' in refundItem)){
+      const result=await api(endpoint+'/draft-item-refund','POST',{item:refundItem,quantity:refundQuantity});
+      keepPackingDraft({...draft,additions:draft.additions.filter(item=>item.id!==refundItem.id)});
+      setRefundItem(null);
+      setRefundRefresh(value=>value+1);
+      setNotice(result.created?'Item saved and added to Refunds.':'Item is already in Refunds.');
+      await loadItems(loaded);
+      return;
+     }
      const result=await api(endpoint+'/items/'+encodeURIComponent(refundItem.id)+'/refund','POST',{quantity:refundQuantity});
      setRefundItem(null);
      setRefundRefresh(value=>value+1);
@@ -557,7 +571,8 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
     });
    }}>
     <p>{refundItem.name}</p>
-    <label>Refund quantity<input type="number" min={1} max={refundItem.pack_quantity} step={1} required disabled={!!busy}
+    {!('pack_quantity' in refundItem)&&<p className="pw-helper">This saves the item before adding it to Refunds.</p>}
+    <label>Refund quantity<input type="number" min={1} max={'pack_quantity' in refundItem?refundItem.pack_quantity:refundItem.quantity} step={1} required disabled={!!busy}
      value={refundQuantity} onChange={event=>setRefundQuantity(Number(event.target.value))}/></label>
     <button className="pw-primary" disabled={!!busy}>{busy||'Send for refund'}</button>
     {error&&<p className="pw-error" role="alert">{error}</p>}

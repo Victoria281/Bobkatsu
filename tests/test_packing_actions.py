@@ -171,6 +171,7 @@ def test_packing_refund_is_linked_retryable_and_has_no_unverified_cost():
 
     db = seed()
     item = db['Items'][1]
+    item.update(unit_price=None, line_total=None)
     buyer_id = item['buyer_id']
     before = copy.deepcopy(item)
     request = PackingRefund(quantity=2)
@@ -357,3 +358,24 @@ def test_complete_refunds_applies_selected_lines_as_one_operation(tmp_path):
     assert [(row['status'], row['refund_workflow']) for row in rows] == [
         ('completed', 'done'), ('completed', 'done'), ('pending', 'vinny_to_check'),
     ]
+
+
+def test_packing_refunds_copy_price_and_offer_recovery_for_older_requests():
+    from backend.fixtures import seed
+    from backend.packing_actions import PackingRefund, queue_packing_refund
+    from backend.packing_workspace import refund_rows
+
+    db = seed()
+    item = db['Items'][1]
+    item.update(line_total=10.85, unit_price=5)
+    queue_packing_refund(db, item['buyer_id'], item['id'], PackingRefund(quantity=1))
+    row, = db['Buyer_Followups']
+    assert row['amount'] == 5.43
+    assert row['original_amount'] == '5.43'
+    row.update(amount=None, original_amount=None)
+    projected, = refund_rows(db, item['buyer_id'])
+    assert projected['amount'] is None
+    assert projected['order_cost'] == {'amount': '5.43', 'currency': 'SGD', 'rate': None}
+    row.update(amount=9, original_amount='9')
+    projected, = refund_rows(db, item['buyer_id'])
+    assert projected['amount'] == 9 and projected['order_cost'] is None

@@ -237,7 +237,7 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
  const acrylic=refunds.getByRole('group',{name:'Acrylic stand'});
  const photocard=refunds.getByRole('group',{name:'Photocard set'});
  await expect(acrylic.getByLabel('Quantity')).toHaveValue('2');
- await expect(acrylic.getByLabel('Total refund cost')).toHaveValue('');
+ await expect(acrylic.getByLabel('Total refund cost')).toHaveValue('24.00');
  await acrylic.locator('summary').click();
  await acrylic.getByLabel('Urgent').check();
  await refunds.getByLabel('Workflow status for all refund items').selectOption('vinny_to_check');
@@ -252,7 +252,7 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
  await expect(groups.nth(2)).toHaveJSProperty('open',false);
  await groups.nth(0).locator('.pw-refund-row summary').filter({hasText:'Mika Wong'}).click();
  await expect(groups.nth(0).getByText('Acrylic stand',{exact:true})).toBeVisible();
- await expect(groups.nth(0).locator('summary').getByText('1 item · Amount pending',{exact:true})).toBeVisible();
+ await expect(groups.nth(0).locator('summary').getByText('1 item · $24.00',{exact:true})).toBeVisible();
  await groups.nth(1).locator('.pw-refund-row summary').filter({hasText:'Mika Wong'}).click();
  await expect(groups.nth(1).getByText('Photocard set',{exact:true})).toBeVisible();
  const photoRequest=page.locator('.pw-refund-items article').filter({hasText:'Photocard set'});
@@ -320,6 +320,7 @@ test('hashtag refunds adds a missed order item and queues items for multiple buy
  const dialog=page.getByRole('dialog',{name:'Add missing order item'});
  await dialog.getByLabel('Item name').fill('Unlisted charm');
  await dialog.getByLabel('Quantity',{exact:true}).fill('2');
+ await dialog.getByLabel('Total cost (SGD)').fill('14');
  await dialog.getByRole('button',{name:'Save item'}).click();
  await results.getByRole('checkbox',{name:'Select Unlisted charm for Alyssa Tan'}).check();
  await results.getByRole('checkbox',{name:'Select Acrylic stand for Sarah Lee'}).check();
@@ -333,6 +334,7 @@ test('hashtag refunds adds a missed order item and queues items for multiple buy
  await page.getByText('Other refunds',{exact:true}).click();
  await page.locator('.pw-refund-row summary').filter({hasText:'Alyssa Tan'}).click();
  await expect(page.getByText('Unlisted charm',{exact:true})).toBeVisible();
+ await expect(page.locator('.pw-refund-items article').filter({hasText:'Unlisted charm'})).toContainText('$14.00');
 });
 
 test('billing sync resolves pasted usernames and reports skipped buyers',async({page})=>{
@@ -514,4 +516,27 @@ test('buyer tabs and loaded orders survive links, refresh and browser history',a
  await expect(page).toHaveURL(/\/hashtags\?hashtag=%23thaibookfair$/);
  await page.reload();
  await expect(page.getByRole('region',{name:'Buyers under #thaibookfair'}).getByRole('button',{name:/Alyssa Tan/})).toBeVisible();
+});
+
+
+test('a priced packing draft can be sent for refund without saving the order first',async({page})=>{
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await page.getByRole('region',{name:'Buyers',exact:true}).getByRole('button',{name:/Alyssa Tan/}).click();
+ await page.getByRole('checkbox',{name:/thaibookfair/i}).check();
+ await page.getByRole('button',{name:'Load 1 order'}).click();
+ await page.getByRole('button',{name:'Add items',exact:true}).click();
+ const form=page.locator('.pw-item-form');
+ await form.getByLabel('Item name').fill('Priced draft sample');
+ await form.getByLabel('Quantity',{exact:true}).fill('2');
+ await form.getByLabel('Total cost (SGD)').fill('19.50');
+ await form.getByRole('button',{name:'Add to draft'}).click();
+ await page.getByRole('button',{name:'Send Priced draft sample for refund'}).click();
+ await page.getByRole('dialog',{name:'Send for refund'}).getByRole('button',{name:'Send for refund'}).click();
+ await expect(page.locator('.pw-notice')).toHaveText('Item saved and added to Refunds.');
+ await page.getByRole('navigation',{name:'Buyer sections'}).getByRole('button',{name:'Refunds',exact:true}).click();
+ const item=page.getByRole('group',{name:'Priced draft sample',exact:true});
+ await expect(item.getByLabel('Total refund cost')).toHaveValue('9.75');
+ await expect(item.getByLabel('Quantity')).toHaveValue('1');
 });
