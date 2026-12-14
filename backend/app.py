@@ -520,8 +520,8 @@ class Refund(Strict):
     item_id: str | None = None
     buyer_bill_id: str | None = None
     refund_quantity: int = Field(gt=0)
-    proposed_amount: float | None = Field(default=None, ge=0)
-    confirmed_amount: float | None = Field(default=None, ge=0)
+    proposed_amount: float | None = Field(default=None, allow_inf_nan=False)
+    confirmed_amount: float | None = Field(default=None, allow_inf_nan=False)
     refund_status: Literal['pending', 'partial', 'refunded', 'cancelled'] = 'pending'
     notes: str = ''
 

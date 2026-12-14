@@ -567,3 +567,29 @@ test('select multiple buyers in Other refunds and move them to Vinny to check',a
  await expect(review.locator('summary').filter({hasText:'Kai Chen'})).toBeVisible();
  await expect(other.getByRole('checkbox',{name:'Select Jasmine Lim for Vinny to check'})).toBeVisible();
 });
+
+test('negative refund lines offset a buyer’s refund total',async({page})=>{
+ await page.goto('/buyers/104/refunds');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ const refunds=page.getByRole('region',{name:'Buyer refunds'});
+ const add=async(name:string,cost:string)=>{
+  await refunds.getByRole('button',{name:'Add item',exact:true}).click();
+  const line=refunds.getByRole('group',{name:'Refund item',exact:true}).last();
+  await line.getByLabel('Item name').fill(name);
+  await line.getByLabel('Total refund cost').fill(cost);
+ };
+ await add('Refund offset test item','25.00');
+ await add('Offset from other order','-7.50');
+ await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
+ await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
+ await expect(refunds.getByRole('group',{name:'Offset from other order'}).getByLabel('Total refund cost')).toHaveValue('-7.50');
+ await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'Refunds',exact:true}).click();
+ await page.getByRole('textbox',{name:'Search buyers'}).fill('Kai Chen');
+ const group=page.locator('details.pw-refund-group');
+ await group.locator(':scope > summary').click();
+ const buyer=group.locator('.pw-refund-row > summary').filter({hasText:'Kai Chen'});
+ await expect(buyer).toContainText('$17.50');
+ await buyer.click();
+ await expect(group.locator('article').filter({hasText:'Offset from other order'})).toContainText('-$7.50');
+});

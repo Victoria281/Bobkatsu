@@ -38,7 +38,7 @@ class OrderEdit(Body):
 
 class RefundCost(Body):
     currency: str = Field(pattern=r'^[A-Za-z]{3}$')
-    amount: Decimal = Field(ge=0, max_digits=14, decimal_places=4)
+    amount: Decimal = Field(max_digits=14, decimal_places=4)
     rate: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=8)
 
 

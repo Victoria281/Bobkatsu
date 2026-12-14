@@ -278,7 +278,7 @@ function RefundFields({fields,row,orders,endpoint,disabled,onChange,onRemove}:{
   <div className="pw-refund-columns">
    <input aria-label="Item name" value={fields.name} placeholder="Item name" maxLength={500} required={!row} onChange={event=>onChange({name:event.target.value})}/>
    <input aria-label="Quantity" readOnly={row?.packing_origin} type="number" min={1} max={1000000} step={1} required value={fields.quantity} onChange={event=>onChange({quantity:event.target.value})}/>
-   <input aria-label="Total refund cost" title={cost.currency} type="number" min="0" step="0.0001" required={!row} value={cost.amount} onChange={event=>changeCost({amount:event.target.value})}/>
+   <input aria-label="Total refund cost" title={cost.currency} type="number" step="0.0001" required={!row} value={cost.amount} onChange={event=>changeCost({amount:event.target.value})}/>
    <select aria-label="Reason" value={fields.reason||''} onChange={event=>onChange({reason:event.target.value as RefundReason})}>
     <option value="" disabled>{row?.reason&&!fields.reason?row.reason:'No reason'}</option>
     {Object.entries(refundReasons).map(([value,label])=><option key={value} value={value}>{label}</option>)}
