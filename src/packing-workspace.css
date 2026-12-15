@@ -82,9 +82,6 @@ body{margin:0;background:#171212}
 @media(max-width:600px){.pw-tabs{gap:7px;margin-bottom:4px}.pw-tabs button{padding:9px 11px;font-size:13px}}
 .pw-buyer-actions{padding:14px 20px}
 .pw-buyer-actions label,.pw-stack label{display:grid;gap:4px;font-weight:650}
-.pw-order-control{display:flex;align-items:stretch;gap:4px;min-width:0}
-.pw-order-control .pw-order-choice{flex:1;min-width:0}
-.pw-order-remove{width:30px;flex-shrink:0}
 .pw-modal{width:min(500px,calc(100% - 26px));max-height:90dvh;padding:0;border:1px solid #513a37;border-radius:16px;background:#211919;color:#f5ecea}
 .pw-modal::backdrop{background:#000a}
 .pw-modal-body{padding:16px 20px}
@@ -144,7 +141,6 @@ body{margin:0;background:#171212}
 .pw-sync-cards article{display:flex;justify-content:space-between;gap:8px}
 .pw-review-add{justify-self:start}
 .pw-item-price{margin:5px 0;justify-self:start}
-.pw-order-reopen{flex:none}
 .pw-buyer-refunds label.pw-refund-pick-row{display:flex;align-items:center;gap:8px}
 .pw-refund-list{min-width:0;border:1px solid #513a37;border-radius:10px;overflow:hidden}
 .pw-refund-list h3{padding:7px 9px;background:#2b201f;overflow-wrap:anywhere}

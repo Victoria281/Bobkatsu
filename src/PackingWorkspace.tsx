@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {ArrowLeft,ArrowRight,Check,ChevronRight,Clipboard,ExternalLink,Flower2,Hash,LogOut,Minus,Plus,Search,Send,Users,X} from 'lucide-react';
+import {ArrowLeft,ArrowRight,Check,ChevronRight,Clipboard,ExternalLink,Flower2,Hash,LogOut,Minus,Plus,Search,Send,Users} from 'lucide-react';
 import {api} from './model';
 import './packing-workspace.css';
 import {DrivePicture,MmuQueue,OtherRefundBuyers,RefundBuyerRow,WorkspaceModal,packingStages,type PackingStage,type RefundGroup} from './PackingExtras';
@@ -350,21 +350,13 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
   if(file.size>2*1024*1024||!['image/jpeg','image/png'].includes(file.type)){setError('Choose a JPG or PNG up to 2 MB.');return}
   await run('Uploading to Drive…',async()=>{const result=await api('/packing-workspace/drive-photo','POST',file);setDriveLink(result.url);setNotice('Photo uploaded. Add the item to your draft.')});
  };
- const orderChoice=(order:Order)=><div key={order.id} className="pw-order-control"><label className={'pw-order-choice'+(selected.includes(order.id)?' selected':'')}>
-  <input type="checkbox" checked={selected.includes(order.id)} disabled={!!busy} onChange={()=>toggle(order.id)}/>
-  <span><strong>{order.hashtags.join(' · ')||order.name}</strong>{order.hashtags.length>0&&<small>{order.name}</small>}</span>
- </label><button type="button" className="pw-icon pw-order-remove" aria-label={'Remove '+(order.hashtags[0]||order.name)} disabled={!!busy} onClick={()=>{
-  if(!window.confirm('Remove this hashtag from this buyer’s packing view? The order history stays saved.'))return;
-  void run('Removing hashtag…',async()=>{
-   await api(endpoint+'/orders/'+encodeURIComponent(order.id),'DELETE');
-   if(routeOrders.includes(order.id))onOrdersLoaded(routeOrders.filter(id=>id!==order.id));
-   else setSelected(previous=>previous.filter(id=>id!==order.id));
-   await summary();
-  });
- }}><X size={15}/></button>
- {order.done&&<button type="button" className="pw-button pw-order-reopen" disabled={!!busy||!!draft.receipt}
-  aria-label={'Reopen '+(order.hashtags[0]||order.name)} onClick={()=>reopen(order)}>Reopen</button>}
- </div>;
+ const orderChoice=(order:Order)=>{
+  const title=order.hashtags.join(' · ')||order.name;
+  return <label key={order.id} className={'pw-order-choice'+(selected.includes(order.id)?' selected':'')}>
+   <input type="checkbox" checked={selected.includes(order.id)} disabled={!!busy} onChange={()=>toggle(order.id)}/>
+   <span><strong>{title}</strong>{order.name!==title&&<small>{order.name}</small>}</span>
+  </label>;
+ };
  return <>
   <button className="pw-back" onClick={onBack}><ArrowLeft size={17}/> {returnLabel}</button>
   <div className="pw-page-heading"><h1>{buyer.display_name||buyer.username||'Buyer'}</h1>{buyer.username&&<p>@{buyer.username}</p>}</div>
