@@ -150,7 +150,7 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
 const buyerRefundFlags={none:'No flag',to_go_through:'To go through',confirmed:'Confirmed'};
 type BuyerRefundFlag=keyof typeof buyerRefundFlags;
 export type RefundOverviewBuyer={id:string;display_name:string;username:string;count?:number;refund_total?:number|null;
- refund_amounts_pending?:number;refund_group?:RefundGroup;review_count?:number;refund_review_flag?:BuyerRefundFlag};
+ refund_amounts_pending?:number;refund_group?:RefundGroup;review_count?:number;refund_review_flag?:BuyerRefundFlag;refund_review_note?:string};
 
 export function OtherRefundBuyers({buyers,onOpen,onChanged,onMoved,loading}:{
  buyers:RefundOverviewBuyer[];onOpen:(buyer:RefundOverviewBuyer)=>void;onChanged:()=>void;
@@ -204,6 +204,20 @@ export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:RefundOverviewBuy
   }catch(reason){setFlagError(errors(reason))}
   finally{setFlagBusy(false)}
  };
+ const [note,setNote]=useState(buyer.refund_review_note||''),[noteDraft,setNoteDraft]=useState<string|null>(null);
+ const [noteBusy,setNoteBusy]=useState(false),[noteError,setNoteError]=useState('');
+ useEffect(()=>setNote(buyer.refund_review_note||''),[buyer.refund_review_note]);
+ const openNote=()=>{setNoteError('');setNoteDraft(note)};
+ const saveNote=async(event:React.FormEvent)=>{
+  event.preventDefault();
+  if(noteDraft===null||noteBusy)return;
+  setNoteBusy(true);setNoteError('');
+  try{
+   const result=await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+'/refund-review-note','PUT',{note:noteDraft});
+   setNote(result.note);setNoteDraft(null);onChanged();
+  }catch(reason){setNoteError(errors(reason))}
+  finally{setNoteBusy(false)}
+ };
  const count=buyer.count||0;
  const pending=buyer.refund_amounts_pending||0;
  const total=buyer.refund_total;
@@ -212,10 +226,10 @@ export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:RefundOverviewBuy
   try{setRows((await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+'/refunds')).refunds)}
   catch(e){setError(errors(e))}
  };
- return <details className="pw-refund-row" onToggle={event=>{if(event.currentTarget.open&&!rows)void refresh()}}>
+ return <div className={'pw-refund-card'+(flag!=='none'?' has-flag':'')}>
+ <details className="pw-refund-row" onToggle={event=>{if(event.currentTarget.open&&!rows)void refresh()}}>
   <summary>
    <span className="pw-refund-buyer-name"><strong>{buyer.display_name||buyer.username}</strong>
-    {flag!=='none'&&<small className={'pw-buyer-refund-flag '+flag}>{buyerRefundFlags[flag]}</small>}
    </span>
    <span className="pw-refund-buyer-total">{count} {count===1?'item':'items'} · {amountLabel}</span>
   </summary>
@@ -223,10 +237,24 @@ export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:RefundOverviewBuy
    <label>Buyer review flag <select aria-label="Buyer review flag" value={flag} disabled={flagBusy} onChange={event=>void saveFlag(event.target.value as BuyerRefundFlag)}>
     {(Object.entries(buyerRefundFlags)).map(([value,label])=><option key={value} value={value}>{label}</option>)}
    </select></label>
+   {note&&<p className="pw-refund-buyer-note">{note}</p>}
+   {flag==='none'&&<button className="pw-button" onClick={openNote}>{note?'Edit refund note':'Add refund note'}</button>}
    {flagError&&<p className="pw-error" role="alert">{flagError}</p>}
   </div>
   {rows?<Refunds buyerId={buyer.id} rows={rows.filter(row=>row.group===buyer.refund_group)} onChanged={async()=>{await refresh();onChanged()}}/>:
    <p className={error?'pw-error':'pw-state'} role={error?'alert':'status'}>{error||'Loading refunds…'}</p>}
   <button className="pw-back pw-refund-link" onClick={onOpen}>Open buyer</button>
- </details>;
+ </details>
+ {flag!=='none'&&<button type="button" className={'pw-buyer-refund-flag '+flag} onClick={openNote}
+  aria-label={buyerRefundFlags[flag]+' · Edit refund note for '+(buyer.display_name||buyer.username)}>
+  {buyerRefundFlags[flag]}{note&&<span aria-hidden="true"> · Note</span>}
+ </button>}
+ {noteDraft!==null&&<WorkspaceModal title={'Refund note for '+(buyer.display_name||buyer.username)} onClose={()=>{if(!noteBusy)setNoteDraft(null)}}>
+  <form className="pw-stack" onSubmit={saveNote}>
+   <label>Refund note<textarea value={noteDraft} rows={4} maxLength={2000} disabled={noteBusy} onChange={event=>setNoteDraft(event.target.value)}/></label>
+   <button className="pw-primary" disabled={noteBusy}>{noteBusy?'Saving…':'Save note'}</button>
+   {noteError&&<p className="pw-error" role="alert">{noteError}</p>}
+  </form>
+ </WorkspaceModal>}
+ </div>;
 }

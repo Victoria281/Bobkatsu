@@ -376,6 +376,18 @@ class BuyerRefundFlag(Strict):
     flag: Literal['none', 'to_go_through', 'confirmed']
 
 
+class BuyerRefundNote(Strict):
+    note: str = Field(max_length=2000)
+
+
+def set_buyer_refund_note(db, key, body):
+    buyer = get({'Buyers': visible(db['Buyers'])}, 'Buyers', key)
+    note = body.note.strip()
+    if buyer.get('refund_review_note', '') != note:
+        buyer.update(refund_review_note=note, revision=buyer['revision']+1)
+    return {'note': note}
+
+
 def set_buyer_refund_flag(db, key, body):
     buyer = get({'Buyers': visible(db['Buyers'])}, 'Buyers', key)
     if buyer.get('refund_review_flag', 'none') != body.flag:
@@ -638,7 +650,8 @@ def create_router(repo, admin):
                         'refund_total': (round(grouped_totals[group, row['id']], 2) if grouped_amounts[group, row['id']] else None),
                         'refund_amounts_pending': grouped_pending[group, row['id']],
                         'review_count': review_counts[group, row['id']],
-                        'refund_review_flag': row.get('refund_review_flag', 'none')}
+                        'refund_review_flag': row.get('refund_review_flag', 'none'),
+                        'refund_review_note': row.get('refund_review_note') or ''}
                        for group in REFUND_GROUPS for row in matches if grouped_counts[group, row['id']]]
         else:
             entries = [{**buyer_info(row), 'count': counts[row['id']], 'refund_total': round(totals[row['id']], 2)}
@@ -652,6 +665,10 @@ def create_router(repo, admin):
     @router.put('/buyers/{key}/refund-review-flag')
     def buyer_refund_flag(key: str, body: BuyerRefundFlag):
         return repo.mutate(lambda db: set_buyer_refund_flag(db, key, body))
+
+    @router.put('/buyers/{key}/refund-review-note')
+    def buyer_refund_note(key: str, body: BuyerRefundNote):
+        return repo.mutate(lambda db: set_buyer_refund_note(db, key, body))
 
     @router.get('/buyers/{key}')
     def summaries(key: str, refunds: bool = False):

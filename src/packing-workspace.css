@@ -179,3 +179,9 @@ body{margin:0;background:#171212}
 .pw-other-refund-buyer{border-top:0;grid-template-columns:29px minmax(0,1fr)}
 .pw-other-refund-buyer .pw-refund-row{border-top:1px solid #4e3835;margin-left:0}
 .pw-other-refund-buyer>input{margin-top:23px}
+
+.pw-refund-card{position:relative;min-width:0}
+.pw-refund-card.has-flag .pw-refund-row>summary{padding-right:144px;min-height:46px}
+.pw-refund-card.has-flag .pw-refund-row>summary::after{position:absolute;right:24px;top:8px}
+.pw-refund-card>.pw-buyer-refund-flag{position:absolute;top:8px;right:45px;border:1px solid #755546;cursor:pointer;font-size:12px}
+.pw-refund-buyer-note{white-space:pre-wrap;overflow-wrap:anywhere;padding:7px 0}
