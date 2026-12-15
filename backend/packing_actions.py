@@ -34,6 +34,7 @@ class OrderEdit(Body):
     hashtag: str = Field(min_length=1, max_length=100)
     spreadsheet_url: str | None = Field(default=None, max_length=2000)
     original_hashtag: str | None = Field(default=None, max_length=100)
+    scope: Literal['hashtag', 'order'] = 'hashtag'
 
 
 class RefundCost(Body):
@@ -295,9 +296,10 @@ def edit_order(db, order_id, body):
     if url and not match:
         raise ValueError('Enter a Google Sheets spreadsheet link.')
     group = [row for row in db['Master_Bills'] if not row.get('dismissed') and
-             (row['id'] == order_id or old and any(hash_value(label) == old for label in row.get('hashtags', [])))]
+             (row['id'] == order_id or body.scope == 'hashtag' and old
+              and any(hash_value(label) == old for label in row.get('hashtags', [])))]
     group_ids = {row['id'] for row in group}
-    if old != hash_value(tag) and any(
+    if body.scope == 'hashtag' and old != hash_value(tag) and any(
         row['id'] not in group_ids and not row.get('dismissed') and
         any(hash_value(label) == hash_value(tag) for label in row.get('hashtags', []))
         for row in db['Master_Bills']
@@ -305,10 +307,13 @@ def edit_order(db, order_id, body):
         raise ValueError('That hashtag is already assigned to a different order.')
     for row in group:
         previous = row.get('hashtags') or []
-        labels = list(dict.fromkeys(tag if hash_value(value) == old else value for value in previous)) if previous else [tag]
+        labels = [tag if hash_value(value) == old else value for value in previous] if previous else [tag]
+        unique_labels = {}
+        for label in labels:
+            unique_labels.setdefault(hash_value(label), label)
         if row.get('bill_name') in previous and hash_value(row['bill_name']) == old:
             row['bill_name'] = tag
-        row.update(hashtags=labels, revision=row['revision']+1)
+        row.update(hashtags=list(unique_labels.values()), revision=row['revision']+1)
         if url is not None:
             row.update(spreadsheet_url=url, spreadsheet_id=match[1] if match else None)
     return {'updated': len(group)}

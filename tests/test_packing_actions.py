@@ -400,3 +400,21 @@ def test_bulk_vinny_review_only_moves_unreviewed_other_refunds():
     assert 'refund_workflow' not in urgent and 'refund_workflow' not in other
     assert done['refund_workflow'] == 'done'
     assert move_refunds_to_review(db, body) == {'buyers': 0, 'lines': 0}
+
+
+def test_edit_only_one_order_can_move_it_to_an_existing_hashtag():
+    db = empty()
+    moving = add(db, 'Master_Bills', bill_name='#CF23', hashtags=['#CF23', '#keep'])
+    staying = add(db, 'Master_Bills', bill_name='#CF23', hashtags=['#CF23'])
+    destination = add(db, 'Master_Bills', bill_name='#New', hashtags=['#New'])
+    item = add(db, 'Items', master_bill_id=moving['id'])
+    result = edit_order(db, moving['id'], OrderEdit(
+        hashtag='#New', original_hashtag='#CF23', scope='order',
+        spreadsheet_url='https://docs.google.com/spreadsheets/d/new_link/edit',
+    ))
+    assert result == {'updated': 1}
+    assert moving['hashtags'] == ['#New', '#keep']
+    assert moving['spreadsheet_id'] == 'new_link'
+    assert staying['hashtags'] == ['#CF23'] and 'spreadsheet_id' not in staying
+    assert destination['hashtags'] == ['#New'] and 'spreadsheet_id' not in destination
+    assert item['master_bill_id'] == moving['id']

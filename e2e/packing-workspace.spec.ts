@@ -75,6 +75,7 @@ test('staff can queue buyers, edit a shared hashtag, and track a converted refun
  await page.getByRole('button',{name:'Load 1 order'}).click();
  await page.getByRole('button',{name:'Edit hashtag & link'}).click();
  await page.getByRole('dialog').getByLabel('Hashtag',{exact:true}).fill('#TEST PACK 2');
+ await page.getByLabel('Apply changes to').selectOption('order');
  await page.getByLabel('Spreadsheet link').fill('https://docs.google.com/spreadsheets/d/test-sheet/edit');
  await page.getByRole('dialog').getByRole('button',{name:'Save',exact:true}).click();
  await expect(page.getByRole('link',{name:'Open spreadsheet'})).toHaveAttribute('href','https://docs.google.com/spreadsheets/d/test-sheet/edit');

@@ -179,6 +179,7 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
  const [priceItem,setPriceItem]=useState<Item|null>(null),[price,setPrice]=useState('');
  const [refundItem,setRefundItem]=useState<Item|Addition|null>(null),[refundQuantity,setRefundQuantity]=useState(1);
  const [tag,setTag]=useState(''),[sheet,setSheet]=useState(''),[modalError,setModalError]=useState('');
+ const [hashtagScope,setHashtagScope]=useState<'hashtag'|'order'>('hashtag');
  const [openedRefunds,setOpenedRefunds]=useState(profileTab==='refunds'),[addRefund,setAddRefund]=useState(0);
  const [refundRefresh,setRefundRefresh]=useState(0);
  const polling=useRef<number|null>(null), mounted=useRef(false);
@@ -326,14 +327,14 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
   const result=await api(endpoint+'/stage','PUT',{status:value});setStage(result.status);setMmuDate(result.date);
  });
  const openOrder=(order:Order|null)=>{
-  setEditing(order);setTag(order?.hashtags[0]||'');setSheet(order?.spreadsheet_url||'');setModalError('');setModal('hashtag');
+  setHashtagScope('hashtag');setEditing(order);setTag(order?.hashtags[0]||'');setSheet(order?.spreadsheet_url||'');setModalError('');setModal('hashtag');
  };
  const saveModal=async(event:React.FormEvent)=>{
   event.preventDefault();setModalError('');
   if(work.current)return;
   work.current=true;setBusy('Saving…');
   try{
-   if(editing)await api('/packing-workspace/orders/'+encodeURIComponent(editing.id),'PATCH',{hashtag:tag,original_hashtag:editing.hashtags[0]||null,spreadsheet_url:sheet});
+   if(editing)await api('/packing-workspace/orders/'+encodeURIComponent(editing.id),'PATCH',{hashtag:tag,original_hashtag:editing.hashtags[0]||null,spreadsheet_url:sheet,scope:hashtagScope});
    else await api(endpoint+'/orders','POST',{hashtag:tag});
    await summary();
    setModal(null);setNotice('Hashtag saved.');
@@ -580,7 +581,14 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
   {modal&&<WorkspaceModal title={editing?'Edit hashtag and spreadsheet':'Add hashtag'} onClose={()=>{if(!busy)setModal(null)}}>
    <form className="pw-stack" onSubmit={saveModal}>
     <label>Hashtag<input value={tag} onChange={event=>setTag(event.target.value)} placeholder="#CF23" required/></label>
-    {editing&&<><label>Spreadsheet link<input type="url" value={sheet} onChange={event=>setSheet(event.target.value)} placeholder="https://docs.google.com/spreadsheets/…"/></label><p className="pw-helper">This updates the hashtag and link for every buyer with this hashtag.</p></>}
+    {editing&&<>
+     <label>Apply changes to<select value={hashtagScope} onChange={event=>setHashtagScope(event.target.value as typeof hashtagScope)}>
+      <option value="hashtag">All orders with this hashtag</option>
+      <option value="order">This order only</option>
+     </select></label>
+     <label>Spreadsheet link<input type="url" value={sheet} onChange={event=>setSheet(event.target.value)} placeholder="https://docs.google.com/spreadsheets/…"/></label>
+     {hashtagScope==='order'&&<p className="pw-helper">Moves this order to the new hashtag. Buyers sharing this same order will see the change.</p>}
+    </>}
     <button className="pw-primary" disabled={!!busy}>{busy||'Save'}</button>
     {modalError&&<p className="pw-error" role="alert">{modalError}</p>}
    </form>
