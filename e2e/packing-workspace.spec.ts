@@ -627,3 +627,24 @@ test('a stale refund draft can be reviewed and saved without losing newer fields
  await line.locator('summary').click();
  await expect(line.getByLabel('Note')).toHaveValue('New note from another tab');
 });
+
+test('refund buyer cards show saved review flags',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.goto('/refunds?q=Jasmine');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ const other=page.locator('details.pw-refund-group > summary');
+ const buyer=page.locator('details.pw-refund-row > summary').filter({hasText:'Jasmine Lim'});
+ await other.click();
+ await buyer.click();
+ const flag=page.getByLabel('Buyer review flag');
+ await flag.selectOption('to_go_through');
+ await expect(buyer).toContainText('To go through');
+ await flag.selectOption('confirmed');
+ await expect(buyer).toContainText('Confirmed');
+ await page.reload();
+ await other.click();
+ await expect(buyer).toContainText('Confirmed');
+ await expect(buyer).toContainText('Amount pending');
+ expect(await page.locator('body').evaluate(el=>el.scrollWidth)).toBeLessThanOrEqual(390);
+});

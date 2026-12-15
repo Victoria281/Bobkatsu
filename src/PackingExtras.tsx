@@ -147,8 +147,10 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
  </div>;
 }
 
+const buyerRefundFlags={none:'No flag',to_go_through:'To go through',confirmed:'Confirmed'};
+type BuyerRefundFlag=keyof typeof buyerRefundFlags;
 export type RefundOverviewBuyer={id:string;display_name:string;username:string;count?:number;refund_total?:number|null;
- refund_amounts_pending?:number;refund_group?:RefundGroup;review_count?:number};
+ refund_amounts_pending?:number;refund_group?:RefundGroup;review_count?:number;refund_review_flag?:BuyerRefundFlag};
 
 export function OtherRefundBuyers({buyers,onOpen,onChanged,onMoved,loading}:{
  buyers:RefundOverviewBuyer[];onOpen:(buyer:RefundOverviewBuyer)=>void;onChanged:()=>void;
@@ -190,6 +192,18 @@ export function OtherRefundBuyers({buyers,onOpen,onChanged,onMoved,loading}:{
 
 export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:RefundOverviewBuyer;onOpen:()=>void;onChanged:()=>void}){
  const [rows,setRows]=useState<RefundRow[]|null>(null),[error,setError]=useState('');
+ const [flag,setFlag]=useState<BuyerRefundFlag>(buyer.refund_review_flag||'none'),[flagBusy,setFlagBusy]=useState(false);
+ const [flagError,setFlagError]=useState('');
+ useEffect(()=>setFlag(buyer.refund_review_flag||'none'),[buyer.refund_review_flag]);
+ const saveFlag=async(next:BuyerRefundFlag)=>{
+  setFlagBusy(true);setFlagError('');
+  try{
+   const result=await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+'/refund-review-flag','PUT',{flag:next});
+   setFlag(result.flag);
+   onChanged();
+  }catch(reason){setFlagError(errors(reason))}
+  finally{setFlagBusy(false)}
+ };
  const count=buyer.count||0;
  const pending=buyer.refund_amounts_pending||0;
  const total=buyer.refund_total;
@@ -199,7 +213,18 @@ export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:RefundOverviewBuy
   catch(e){setError(errors(e))}
  };
  return <details className="pw-refund-row" onToggle={event=>{if(event.currentTarget.open&&!rows)void refresh()}}>
-  <summary><strong>{buyer.display_name||buyer.username}</strong><span>{count} {count===1?'item':'items'} · {amountLabel}</span></summary>
+  <summary>
+   <span className="pw-refund-buyer-name"><strong>{buyer.display_name||buyer.username}</strong>
+    {flag!=='none'&&<small className={'pw-buyer-refund-flag '+flag}>{buyerRefundFlags[flag]}</small>}
+   </span>
+   <span className="pw-refund-buyer-total">{count} {count===1?'item':'items'} · {amountLabel}</span>
+  </summary>
+  <div className="pw-refund-buyer-settings">
+   <label>Buyer review flag <select aria-label="Buyer review flag" value={flag} disabled={flagBusy} onChange={event=>void saveFlag(event.target.value as BuyerRefundFlag)}>
+    {(Object.entries(buyerRefundFlags)).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+   </select></label>
+   {flagError&&<p className="pw-error" role="alert">{flagError}</p>}
+  </div>
   {rows?<Refunds buyerId={buyer.id} rows={rows.filter(row=>row.group===buyer.refund_group)} onChanged={async()=>{await refresh();onChanged()}}/>:
    <p className={error?'pw-error':'pw-state'} role={error?'alert':'status'}>{error||'Loading refunds…'}</p>}
   <button className="pw-back pw-refund-link" onClick={onOpen}>Open buyer</button>

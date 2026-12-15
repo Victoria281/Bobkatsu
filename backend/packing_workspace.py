@@ -372,6 +372,17 @@ def can_send_for_refund_review(row, is_legacy):
             and refund_workflow(row) == 'none' and refund_group(row) == 'other')
 
 
+class BuyerRefundFlag(Strict):
+    flag: Literal['none', 'to_go_through', 'confirmed']
+
+
+def set_buyer_refund_flag(db, key, body):
+    buyer = get({'Buyers': visible(db['Buyers'])}, 'Buyers', key)
+    if buyer.get('refund_review_flag', 'none') != body.flag:
+        buyer.update(refund_review_flag=body.flag, revision=buyer['revision']+1)
+    return {'flag': body.flag}
+
+
 class BulkRefundReview(Strict):
     buyer_ids: list[str] = Field(min_length=1, max_length=500)
 
@@ -626,7 +637,8 @@ def create_router(repo, admin):
             entries = [{**buyer_info(row), 'refund_group': group, 'count': grouped_counts[group, row['id']],
                         'refund_total': (round(grouped_totals[group, row['id']], 2) if grouped_amounts[group, row['id']] else None),
                         'refund_amounts_pending': grouped_pending[group, row['id']],
-                        'review_count': review_counts[group, row['id']]}
+                        'review_count': review_counts[group, row['id']],
+                        'refund_review_flag': row.get('refund_review_flag', 'none')}
                        for group in REFUND_GROUPS for row in matches if grouped_counts[group, row['id']]]
         else:
             entries = [{**buyer_info(row), 'count': counts[row['id']], 'refund_total': round(totals[row['id']], 2)}
@@ -636,6 +648,10 @@ def create_router(repo, admin):
     @router.post('/refunds/vinny-to-check')
     def bulk_refund_review(body: BulkRefundReview):
         return repo.mutate(lambda db: move_refunds_to_review(db, body))
+
+    @router.put('/buyers/{key}/refund-review-flag')
+    def buyer_refund_flag(key: str, body: BuyerRefundFlag):
+        return repo.mutate(lambda db: set_buyer_refund_flag(db, key, body))
 
     @router.get('/buyers/{key}')
     def summaries(key: str, refunds: bool = False):
