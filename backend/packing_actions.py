@@ -160,7 +160,8 @@ def queue_packing_refund(db, buyer_id, item_id, body, *, reference=None):
         if cost['currency'] == 'SGD':
             row.update(amount=float(cost['amount']), sgd_rate='1')
     reserve_refund_quantity(db, item, body.quantity)
-    row.update(packing_refund_item=item_id, refund_quantity=body.quantity, packing_refund_reserved=body.quantity)
+    row.update(packing_refund_item=item_id, refund_quantity=body.quantity, packing_refund_reserved=body.quantity,
+               refund_workflow='vinny_to_check')
     return {'created': True}
 
 

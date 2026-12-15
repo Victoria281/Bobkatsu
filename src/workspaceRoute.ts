@@ -6,7 +6,7 @@ const sectionPaths={
 export type WorkspaceTab=keyof typeof sectionPaths;
 export type BuyerTab='packing'|'refunds';
 export type WorkspaceRoute={
- tab:WorkspaceTab;buyerId?:string;profile:BuyerTab;hashtag:string;search:string;offset:number;orders:string[];
+ tab:WorkspaceTab;buyerId?:string;profile:BuyerTab;hashtag:string;orderScope?:string;search:string;offset:number;orders:string[];
 };
 
 export function sectionRoute(tab:WorkspaceTab):WorkspaceRoute{
@@ -22,6 +22,7 @@ export function readWorkspaceRoute():WorkspaceRoute{
  const tab=buyerPath&&(from==='hashtags'||from==='refunds'||from==='missing')?from:section||'buyers';
  const route=sectionRoute(tab);
  route.hashtag=tab==='hashtags'?(params.get('hashtag')||'').slice(0,100):'';
+ if(tab==='hashtags')route.orderScope=(params.get('orderId')||'').slice(0,100)||undefined;
  route.search=(params.get('q')||'').slice(0,100);
  const page=Number(params.get('page'));
  route.offset=Number.isInteger(page)&&page>1&&page<100000?(page-1)*60:0;
@@ -37,6 +38,7 @@ export function workspacePath(route:WorkspaceRoute){
  const params=new URLSearchParams();
  if(route.buyerId&&route.tab!=='buyers')params.set('from',route.tab);
  if(route.hashtag)params.set('hashtag',route.hashtag);
+ if(route.orderScope)params.set('orderId',route.orderScope);
  if(route.search)params.set('q',route.search);
  if(route.offset)params.set('page',String(route.offset/60+1));
  if(route.buyerId)for(const id of route.orders)params.append('order',id);

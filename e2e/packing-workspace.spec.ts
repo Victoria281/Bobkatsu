@@ -16,7 +16,7 @@ test('mobile workspace loads scoped lists and selected items and saves a packing
  expect(requests).not.toContain('/api/data');
  expect(requests).not.toContain('/api/packing-workspace/buyers/101');
  await sections.getByRole('button',{name:'Hashtags'}).click();
- await page.getByRole('textbox',{name:'Search hashtags'}).fill('thaibookfair');
+ await page.getByRole('textbox',{name:'Search orders or hashtags'}).fill('thaibookfair');
  await page.getByRole('button',{name:'#thaibookfair',exact:true}).click();
  await page.getByRole('button',{name:/Alyssa Tan/}).click();
  await expect(page.getByRole('heading',{name:'Alyssa Tan'})).toBeVisible();
@@ -95,7 +95,7 @@ test('staff can queue buyers, edit a shared hashtag, and track a converted refun
  await page.getByRole('button',{name:'Move to missing items',exact:true}).click();
  await expect(page.getByText('Old badge',{exact:true})).toHaveCount(0);
  await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'Hashtags',exact:true}).click();
- await page.getByRole('textbox',{name:'Search hashtags'}).fill('test pack 2');
+ await page.getByRole('textbox',{name:'Search orders or hashtags'}).fill('test pack 2');
  await page.getByRole('button',{name:'#TEST PACK 2',exact:true}).click();
  await expect(page.getByRole('region',{name:'Buyers under #TEST PACK 2'}).getByRole('button',{name:/Alyssa Tan/})).toBeVisible();
 });
@@ -242,6 +242,7 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
  await acrylic.locator('summary').click();
  await acrylic.getByLabel('Urgent').check();
  await refunds.getByLabel('Workflow status for all refund items').selectOption('vinny_to_check');
+ await expect(refunds.getByLabel('Workflow status for all refund items')).toHaveValue('vinny_to_check');
  await photocard.getByLabel('Total refund cost').fill('12');
  await refunds.getByRole('button',{name:'Save to Google Sheets'}).click();
  await expect(refunds.getByRole('status')).toHaveText('Saved to Google Sheets');
@@ -332,8 +333,7 @@ test('hashtag refunds adds a missed order item and queues items for multiple buy
  expect(await page.locator('body').evaluate(element=>element.scrollWidth)).toBeLessThanOrEqual(390);
 
  await tabs.getByRole('button',{name:'Refunds',exact:true}).click();
- await page.getByText('Other refunds',{exact:true}).click();
- await page.locator('.pw-refund-row summary').filter({hasText:'Alyssa Tan'}).click();
+ await page.getByRole('region',{name:'Vinny to check',exact:true}).locator('.pw-refund-row summary').filter({hasText:'Alyssa Tan'}).click();
  await expect(page.getByText('Unlisted charm',{exact:true})).toBeVisible();
  await expect(page.locator('.pw-refund-items article').filter({hasText:'Unlisted charm'})).toContainText('$14.00');
 });
@@ -654,4 +654,20 @@ test('refund buyer cards show saved review flags',async({page})=>{
  await page.getByRole('button',{name:/Confirmed · Edit refund note for Jasmine Lim/}).click();
  await expect(dialog.getByLabel('Refund note')).toHaveValue('Unsure if #CF23 PO under abc is fulfilled');
  expect(await page.locator('body').evaluate(el=>el.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test('Hashtags search finds a named order without a hashtag',async({page})=>{
+ await page.goto('/hashtags');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await page.getByRole('textbox',{name:'Search orders or hashtags'}).fill('character collection');
+ await page.getByRole('button',{name:'Character collection',exact:true}).click();
+ await expect(page).toHaveURL(/\/hashtags\?orderId=b3$/);
+ await page.reload();
+ const buyers=page.getByRole('region',{name:'Buyers under Character collection'});
+ await expect(buyers.getByRole('button',{name:/Sarah Lee/})).toBeVisible();
+ await expect(buyers.getByRole('button',{name:/Alyssa Tan/})).toHaveCount(0);
+ await buyers.getByRole('button',{name:/Sarah Lee/}).click();
+ await expect(page.getByRole('textbox',{name:'Search buyer hashtags'})).toHaveValue('Character collection');
+ await expect(page.getByRole('checkbox',{name:'Character collection',exact:true})).toBeVisible();
 });

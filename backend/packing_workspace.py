@@ -566,17 +566,25 @@ def create_router(repo, admin):
     register_actions(router, repo)
 
     @router.get('/hashtags')
-    def hashtags(search: str = Query('', max_length=100), offset: int = Query(0, ge=0)):
-        query = search.strip().casefold().lstrip('#')
+    def hashtags(search: str = Query('', max_length=100), offset: int = Query(0, ge=0), include_orders: bool = False):
+        query = hash_value(search)
         tags = {}
+        named = []
         for order in visible(repo.read_tables('Master_Bills')['Master_Bills']):
-            for tag in order.get('hashtags') or []:
-                normalized = tag.strip().casefold().lstrip('#')
+            order_tags = order.get('hashtags') or []
+            for tag in order_tags:
+                normalized = hash_value(tag)
                 if normalized and query in normalized:
                     tags.setdefault(normalized, '#' + tag.strip().lstrip('#'))
-        ordered = sorted(tags.items())
-        return {'hashtags': [{'id': key, 'name': name} for key, name in ordered[offset:offset+60]],
-                'total': len(tags)}
+            name = order.get('bill_name') or ''
+            if (include_orders and name and query in hash_value(name)
+                    and not any(hash_value(name) == hash_value(tag) for tag in order_tags)):
+                named.append({'id': order['id'], 'name': name, 'kind': 'order'})
+        entries = [{'id': key, 'name': name} for key, name in sorted(tags.items())]
+        if include_orders:
+            entries = sorted([*(dict(entry, kind='hashtag') for entry in entries), *named],
+                             key=lambda entry: (hash_value(entry['name']), entry['kind'], entry['id']))
+        return {'hashtags': entries[offset:offset+60], 'total': len(entries)}
 
     @router.get('/hashtag-refunds')
     def hashtag_refunds(hashtag: str = Query(min_length=1, max_length=100), offset: int = Query(0, ge=0)):
@@ -590,11 +598,13 @@ def create_router(repo, admin):
     @router.get('/buyers')
     def buyers(search: str = Query('', max_length=100), offset: int = Query(0, ge=0),
                view: Literal['buyers', 'missing', 'refunds'] = 'buyers', hashtag: str = Query('', max_length=100),
-               group_refunds: bool = False):
+               group_refunds: bool = False, order_id: str = Query('', max_length=100)):
         query = search.strip().casefold().lstrip('@')
         tables = ['Buyers']
-        if hashtag:
+        if hashtag or order_id:
             tables.extend(('Master_Bills', 'Buyer_Bills'))
+        if order_id:
+            tables.append('Items')
         if view == 'missing':
             tables.append('Discrepancies')
         elif view == 'refunds':
@@ -631,14 +641,18 @@ def create_router(repo, admin):
                     grouped_totals[group_key] += amount
                     grouped_amounts[group_key] += 1
         hashtag_buyers = None
-        if hashtag:
-            target = hashtag.strip().casefold().lstrip('#')
-            order_ids = {order['id'] for order in visible(db['Master_Bills']) if any(
-                target == tag.strip().casefold().lstrip('#') for tag in order.get('hashtags') or [])}
+        order_name = ''
+        if hashtag or order_id:
+            if order_id:
+                order = next((row for row in visible(db['Master_Bills']) if row['id'] == order_id), None)
+                order_ids = {order_id} if order else set()
+                order_name = order['bill_name'] if order else ''
+            else:
+                order_ids = set(hashtag_orders(db, hashtag))
             hidden = {row['id']: set(row.get('packing_hidden_orders', [])) for row in db['Buyers']}
-            hashtag_buyers = {bill['buyer_id'] for bill in visible(db['Buyer_Bills'])
-                              if bill.get('master_bill_id') in order_ids
-                              and bill['master_bill_id'] not in hidden.get(bill['buyer_id'], set())}
+            hashtag_buyers = {row['buyer_id'] for row in visible(db['Buyer_Bills'] + db.get('Items', []))
+                              if row.get('master_bill_id') in order_ids
+                              and row['master_bill_id'] not in hidden.get(row['buyer_id'], set())}
         matches = [row for row in visible(db['Buyers']) if (view == 'buyers' or counts[row['id']] or
                    view == 'missing' and 'Follow up' in (row.get('tags') or []))
                    and (hashtag_buyers is None or row['id'] in hashtag_buyers)
@@ -656,7 +670,7 @@ def create_router(repo, admin):
         else:
             entries = [{**buyer_info(row), 'count': counts[row['id']], 'refund_total': round(totals[row['id']], 2)}
                        for row in matches]
-        return {'buyers': entries[offset:offset+60], 'total': len(entries), 'workspace_key': workspace_key(repo)}
+        return {'buyers': entries[offset:offset+60], 'total': len(entries), 'workspace_key': workspace_key(repo), 'order_name': order_name}
 
     @router.post('/refunds/vinny-to-check')
     def bulk_refund_review(body: BulkRefundReview):
