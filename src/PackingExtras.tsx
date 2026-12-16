@@ -9,7 +9,7 @@ export const packingStages={
 export type PackingStage=keyof typeof packingStages;
 export const refundReasons={cannot_find:'Cannot find',unsecured:'Unsecured',other:'Other'};
 export type RefundReason=keyof typeof refundReasons;
-export const refundWorkflow={none:'None',vinny_to_check:'Vinny to check',done:'Done'};
+export const refundWorkflow={none:'None',vinny_to_check:'Vinny to check',passed:'Passed',on_hold:'On hold',done:'Done'};
 export type RefundWorkflow=keyof typeof refundWorkflow;
 export type RefundGroup='urgent'|'vinny_to_check'|'other';
 export type RefundRow={
@@ -79,7 +79,8 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
  const [selected,setSelected]=useState<string[]>([]);
  const endpoint='/packing-workspace/buyers/'+encodeURIComponent(buyerId)+'/refunds';
  const open=rows.filter(row=>row.in_overview);
- const eligible=open.filter(row=>row.editable||row.workflow!=='done');
+ const canComplete=(row:RefundRow)=>row.editable||row.workflow!=='done';
+ const eligible=open.filter(row=>canComplete(row)&&row.workflow!=='on_hold');
  const chosen=eligible.filter(row=>selected.includes(row.id));
  const groups=new Map<string,RefundRow[]>();
  for(const row of open){
@@ -97,7 +98,18 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
   if(!window.confirm('Mark '+items.length+' selected '+(items.length===1?'refund':'refunds')+' done? Open refund payments will be recorded as paid.'))return;
   void runAction(async()=>{
    await api(endpoint+'/complete','POST',{lines:items.map(({id,revision})=>({id,revision}))});
-   setSelected([]);
+   setSelected(previous=>previous.filter(id=>!items.some(item=>item.id===id)));
+  });
+ };
+ const setItemStatus=(row:RefundRow,workflow:RefundWorkflow)=>{
+  if(workflow==='done'){complete([row]);return}
+  void runAction(async()=>{
+   const key=row.id+':'+row.revision+':'+workflow;
+   const requestId=requests.current.get(key)||crypto.randomUUID();
+   requests.current.set(key,requestId);
+   await api(endpoint,'PUT',{request_id:requestId,lines:[{id:row.id,revision:row.revision,workflow}]});
+   requests.current.delete(key);
+   if(workflow==='on_hold')setSelected(previous=>previous.filter(id=>id!==row.id));
   });
  };
  const remove=(row:RefundRow)=>{
@@ -117,8 +129,8 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
     onChange={event=>setSelected(event.target.checked?eligible.map(row=>row.id):[])}/> Select all</label>
    <button className="pw-primary" disabled={!!busy||!chosen.length} onClick={()=>complete(chosen)}>
     Mark selected done{chosen.length?' ('+chosen.length+')':''}</button>
-   {busy&&<small role="status">{busy}</small>}
   </div>}
+  {busy&&<p className="pw-state" role="status">{busy}</p>}
   {[...groups].map(([name,entries])=><section key={name} className="pw-refund-overview-list" aria-label={name}>
    <h3>{name}</h3>
    <div className="pw-refund-overview-columns pw-refund-overview-head" aria-hidden="true"><span/><span>Item</span><span>Qty</span><span>Cost</span><span>Reason</span></div>
@@ -130,17 +142,23 @@ export function Refunds({buyerId,rows,onChanged}:{buyerId:string;rows:RefundRow[
      <small>{typeof row.amount==='number'?new Intl.NumberFormat('en-SG',{style:'currency',currency:row.currency}).format(row.amount):'Amount pending'}</small>
      <small>{row.reason?(refundReasons[row.reason as RefundReason]||row.reason):'—'}</small>
     </div>
-    <details className="pw-refund-line-details">
-     <summary>Details{row.urgent?' · Urgent':''}{row.workflow!=='none'?' · '+refundWorkflow[row.workflow]:''}</summary>
-     {row.original_currency&&row.original_currency!==row.currency&&<p>{row.original_amount} {row.original_currency}</p>}
-     {row.notes&&<p>{row.notes}</p>}
-     <div className="pw-actions">
-      {eligible.includes(row)&&<button className="pw-button" disabled={!!busy} onClick={()=>complete([row])}>Refund done</button>}
-      {row.deletable&&<button className="pw-button" disabled={!!busy} onClick={()=>remove(row)}>Delete refund</button>}
-      {row.editable&&<button className="pw-button" disabled={!!busy} onClick={()=>void runAction(
-       ()=>api(endpoint+'/'+encodeURIComponent(row.id),'PATCH',{status:'missing_item'}))}>Move to missing items</button>}
-     </div>
-    </details>
+    <div className="pw-refund-item-controls">
+     {canComplete(row)&&<select className="pw-refund-status" aria-label={'Refund status for '+(row.description||'item')}
+      value={row.workflow} disabled={!!busy} onChange={event=>setItemStatus(row,event.target.value as RefundWorkflow)}>
+      {Object.entries(refundWorkflow).map(([value,label])=>
+       <option key={value} value={value}>{value==='done'?'Refunded':label}</option>)}
+     </select>}
+     <details className="pw-refund-line-details">
+      <summary>Details{row.urgent?' · Urgent':''}</summary>
+      {row.original_currency&&row.original_currency!==row.currency&&<p>{row.original_amount} {row.original_currency}</p>}
+      {row.notes&&<p>{row.notes}</p>}
+      <div className="pw-actions">
+       {row.deletable&&<button className="pw-button" disabled={!!busy} onClick={()=>remove(row)}>Delete refund</button>}
+       {row.editable&&<button className="pw-button" disabled={!!busy} onClick={()=>void runAction(
+        ()=>api(endpoint+'/'+encodeURIComponent(row.id),'PATCH',{status:'missing_item'}))}>Move to missing items</button>}
+      </div>
+     </details>
+    </div>
    </article>)}
   </section>)}
   {error&&<p className="pw-error" role="alert">{error}</p>}
@@ -226,29 +244,30 @@ export function RefundBuyerRow({buyer,onOpen,onChanged}:{buyer:RefundOverviewBuy
   try{setRows((await api('/packing-workspace/buyers/'+encodeURIComponent(buyer.id)+'/refunds')).refunds)}
   catch(e){setError(errors(e))}
  };
- return <div className={'pw-refund-card'+(flag!=='none'?' has-flag':'')}>
+ return <div className="pw-refund-card">
  <details className="pw-refund-row" onToggle={event=>{if(event.currentTarget.open&&!rows)void refresh()}}>
   <summary>
    <span className="pw-refund-buyer-name"><strong>{buyer.display_name||buyer.username}</strong>
    </span>
    <span className="pw-refund-buyer-total">{count} {count===1?'item':'items'} · {amountLabel}</span>
+   {(flag!=='none'||note)&&<button type="button" className={'pw-buyer-refund-flag '+flag} onClick={event=>{
+    event.preventDefault();event.stopPropagation();openNote();
+   }} aria-label={buyerRefundFlags[flag]+' · Edit refund note for '+(buyer.display_name||buyer.username)}>
+    <span>{flag==='none'?'Note':buyerRefundFlags[flag]}</span>
+    {note&&<span className="pw-refund-note-preview">{': '+note}</span>}
+   </button>}
   </summary>
   <div className="pw-refund-buyer-settings">
-   <label>Buyer review flag <select aria-label="Buyer review flag" value={flag} disabled={flagBusy} onChange={event=>void saveFlag(event.target.value as BuyerRefundFlag)}>
+   <select aria-label="Buyer review flag" value={flag} disabled={flagBusy} onChange={event=>void saveFlag(event.target.value as BuyerRefundFlag)}>
     {(Object.entries(buyerRefundFlags)).map(([value,label])=><option key={value} value={value}>{label}</option>)}
-   </select></label>
-   {note&&<p className="pw-refund-buyer-note">{note}</p>}
-   {flag==='none'&&<button className="pw-button" onClick={openNote}>{note?'Edit refund note':'Add refund note'}</button>}
+   </select>
+   {flag==='none'&&!note&&<button type="button" className="pw-button" onClick={openNote}>Add refund note</button>}
    {flagError&&<p className="pw-error" role="alert">{flagError}</p>}
   </div>
   {rows?<Refunds buyerId={buyer.id} rows={rows.filter(row=>row.group===buyer.refund_group)} onChanged={async()=>{await refresh();onChanged()}}/>:
    <p className={error?'pw-error':'pw-state'} role={error?'alert':'status'}>{error||'Loading refunds…'}</p>}
   <button className="pw-back pw-refund-link" onClick={onOpen}>Open buyer</button>
  </details>
- {flag!=='none'&&<button type="button" className={'pw-buyer-refund-flag '+flag} onClick={openNote}
-  aria-label={buyerRefundFlags[flag]+' · Edit refund note for '+(buyer.display_name||buyer.username)}>
-  {buyerRefundFlags[flag]}{note&&<span aria-hidden="true"> · Note</span>}
- </button>}
  {noteDraft!==null&&<WorkspaceModal title={'Refund note for '+(buyer.display_name||buyer.username)} onClose={()=>{if(!noteBusy)setNoteDraft(null)}}>
   <form className="pw-stack" onSubmit={saveNote}>
    <label>Refund note<textarea value={noteDraft} rows={4} maxLength={2000} disabled={noteBusy} onChange={event=>setNoteDraft(event.target.value)}/></label>

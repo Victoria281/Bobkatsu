@@ -186,12 +186,15 @@ test('buyer refunds preserve a local draft and retry a Sheets save without dupli
  await expect(summary).toContainText('18.50');
  await summary.click();
  await expect(urgent.getByText('Vintage pin',{exact:true})).toBeVisible();
- await expect(urgent.locator('.pw-refund-items summary').getByText(/Vinny to check/)).toBeVisible();
+ await expect(urgent.getByLabel('Refund status for Vintage pin')).toHaveValue('vinny_to_check');
  const review=page.getByRole('region',{name:'Vinny to check',exact:true});
  const reviewSummary=review.locator('.pw-refund-row summary').filter({hasText:'Sarah Lee'});
  await expect(reviewSummary).toContainText('5.00');
  await reviewSummary.click();
  await expect(review.getByText('Acrylic stand',{exact:true})).toBeVisible();
+ page.once('dialog',dialog=>dialog.accept());
+ await review.getByLabel('Refund status for Acrylic stand').selectOption('done');
+ await expect(review.getByLabel('Refund status for Acrylic stand')).toHaveCount(0);
 
  await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'Buyers',exact:true}).click();
  await expect(page.getByRole('region',{name:'Buyers',exact:true}).locator('[aria-busy]')).toHaveAttribute('aria-busy','false');
@@ -258,6 +261,13 @@ test('send loaded packing items to refunds and prioritize the shared queue',asyn
  await groups.nth(1).locator('.pw-refund-row summary').filter({hasText:'Mika Wong'}).click();
  await expect(groups.nth(1).getByText('Photocard set',{exact:true})).toBeVisible();
  const photoRequest=page.locator('.pw-refund-items article').filter({hasText:'Photocard set'});
+ const photoStatus=photoRequest.getByLabel('Refund status for Photocard set');
+ await photoStatus.selectOption('on_hold');
+ await expect(photoStatus).toHaveValue('on_hold');
+ await expect(photoRequest.getByRole('checkbox',{name:'Select Photocard set'})).toBeDisabled();
+ await photoStatus.selectOption('passed');
+ await expect(photoStatus).toHaveValue('passed');
+ await expect(photoRequest.getByRole('checkbox',{name:'Select Photocard set'})).toBeEnabled();
  page.once('dialog',dialog=>dialog.accept());
  await photoRequest.getByRole('checkbox',{name:'Select Photocard set'}).check();
  await groups.nth(1).getByRole('button',{name:'Mark selected done (1)'}).click();
@@ -651,6 +661,11 @@ test('refund buyer cards show saved review flags',async({page})=>{
  await other.click();
  await expect(page.getByRole('button',{name:/Confirmed · Edit refund note for Jasmine Lim/})).toBeVisible();
  await expect(buyer).toContainText('Amount pending');
+ const preview=buyer.getByText(': Unsure if #CF23 PO under abc is fulfilled',{exact:true});
+ await expect(preview).toBeHidden();
+ await page.setViewportSize({width:1200,height:844});
+ await expect(preview).toBeVisible();
+ await page.setViewportSize({width:390,height:844});
  await page.getByRole('button',{name:/Confirmed · Edit refund note for Jasmine Lim/}).click();
  await expect(dialog.getByLabel('Refund note')).toHaveValue('Unsure if #CF23 PO under abc is fulfilled');
  expect(await page.locator('body').evaluate(el=>el.scrollWidth)).toBeLessThanOrEqual(390);

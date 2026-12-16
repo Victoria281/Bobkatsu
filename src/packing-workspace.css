@@ -174,14 +174,19 @@ body{margin:0;background:#171212}
 .pw-refund-buyer-total{color:#beaaa6;font-size:13px}
 .pw-buyer-refund-flag{padding:2px 7px;border-radius:8px;background:#51362b;color:#ffd4a9}
 .pw-buyer-refund-flag.confirmed{background:#283f36;color:#b7ead0}
-.pw-refund-buyer-settings{background:#2b201f;padding:8px 12px}
-.pw-refund-buyer-settings label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pw-refund-buyer-settings{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:3px 12px 6px}
 .pw-other-refund-buyer{border-top:0;grid-template-columns:29px minmax(0,1fr)}
 .pw-other-refund-buyer .pw-refund-row{border-top:1px solid #4e3835;margin-left:0}
 .pw-other-refund-buyer>input{margin-top:23px}
 
 .pw-refund-card{position:relative;min-width:0}
-.pw-refund-card.has-flag .pw-refund-row>summary{padding-right:144px;min-height:46px}
-.pw-refund-card.has-flag .pw-refund-row>summary::after{position:absolute;right:24px;top:8px}
-.pw-refund-card>.pw-buyer-refund-flag{position:absolute;top:8px;right:45px;border:1px solid #755546;cursor:pointer;font-size:12px}
-.pw-refund-buyer-note{white-space:pre-wrap;overflow-wrap:anywhere;padding:7px 0}
+.pw-refund-row .pw-buyer-refund-flag{display:inline-flex;align-items:center;min-width:0;max-width:55%;border:1px solid #755546;cursor:pointer;font-size:12px}
+.pw-buyer-refund-flag>span:first-child{flex:none}
+.pw-refund-note-preview{overflow:hidden;text-overflow:ellipsis;white-space:pre}
+.pw-refund-item-controls{display:flex;gap:8px 12px;align-items:start;flex-wrap:wrap;margin:4px 0}
+.pw-refund-item-controls>.pw-refund-line-details{flex:1;min-width:100px}
+.pw-shell .pw-refund-status,.pw-shell .pw-refund-buyer-settings select,.pw-shell .pw-refund-buyer-settings button{font-size:12px;padding:4px 7px;min-height:28px}
+@media(max-width:600px){
+ .pw-refund-row .pw-buyer-refund-flag{max-width:100%}
+ .pw-refund-note-preview{display:none}
+}

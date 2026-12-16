@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .domain import add, get, now, stable, transition
 from .importer import import_item
-from .packing_actions import (PackingRefund, RefundEdits, active_rows, can_delete_refund, hash_value, linked_refund_cost, packing_capacity,
+from .packing_actions import (REFUND_REVIEW_WORKFLOWS, PackingRefund, RefundEdits, active_rows, can_delete_refund, hash_value, linked_refund_cost, packing_capacity,
                               queue_packing_refund, register_actions,
                               saturday, save_refund_lines, set_stage, trim_packing_work)
 
@@ -354,12 +354,12 @@ def refund_group(row):
         return 'other'
     if row.get('refund_urgent'):
         return 'urgent'
-    return 'vinny_to_check' if workflow == 'vinny_to_check' else 'other'
+    return 'vinny_to_check' if workflow in REFUND_REVIEW_WORKFLOWS else 'other'
 
 
 def refund_in_overview(row, is_legacy):
     workflow = refund_workflow(row)
-    if workflow != 'done' and (row.get('refund_urgent') or workflow == 'vinny_to_check'):
+    if workflow != 'done' and (row.get('refund_urgent') or workflow in REFUND_REVIEW_WORKFLOWS):
         return True
     if is_legacy:
         return row.get('refund_status') not in ('refunded', 'cancelled')

@@ -54,7 +54,8 @@ class RefundDraft(RefundCost):
     notes: str = Field(default='', max_length=2000)
 
 
-RefundWorkflow = Literal['none', 'vinny_to_check', 'done']
+RefundWorkflow = Literal['none', 'vinny_to_check', 'passed', 'on_hold', 'done']
+REFUND_REVIEW_WORKFLOWS = ('vinny_to_check', 'passed', 'on_hold')
 
 
 class RefundLine(Body):
@@ -553,7 +554,7 @@ def complete_refunds(db, buyer_id, body):
         status = row.get('refund_status' if is_legacy else 'status')
         if status in ('pending', 'partial', 'in_progress', 'open'):
             transition_refund(db, buyer_id, line.id, 'settled')
-        elif row.get('refund_urgent') or row.get('refund_workflow') == 'vinny_to_check':
+        elif row.get('refund_urgent') or row.get('refund_workflow') in REFUND_REVIEW_WORKFLOWS:
             row.update(refund_workflow='done', refund_review_completed_revision=line.revision,
                        revision=row['revision']+1, updated_at=now())
         else:
