@@ -1,4 +1,5 @@
 const sectionPaths={
+ mmu:'/mmu',
  buyers:'/buyers',hashtags:'/hashtags',missing:'/missing-items',refunds:'/refunds',
  hashtag_refunds:'/hashtag-refunds',billing_sync:'/billing-sync',
 } as const;
@@ -19,7 +20,7 @@ export function readWorkspaceRoute():WorkspaceRoute{
  const buyerPath=/^\/buyers\/([^/]+)(?:\/(packing|refunds))?\/?$/.exec(pathname);
  const section=(Object.keys(sectionPaths) as WorkspaceTab[]).find(key=>sectionPaths[key]===pathname.replace(/\/$/,''));
  const from=params.get('from');
- const tab=buyerPath&&(from==='hashtags'||from==='refunds'||from==='missing')?from:section||'buyers';
+ const tab=buyerPath&&(from==='hashtags'||from==='refunds'||from==='missing'||from==='mmu')?from:section||'buyers';
  const route=sectionRoute(tab);
  route.hashtag=tab==='hashtags'?(params.get('hashtag')||'').slice(0,100):'';
  if(tab==='hashtags')route.orderScope=(params.get('orderId')||'').slice(0,100)||undefined;

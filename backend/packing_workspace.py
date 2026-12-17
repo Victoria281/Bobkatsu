@@ -14,7 +14,7 @@ from .packing_actions import (REFUND_REVIEW_WORKFLOWS, PackingRefund, RefundEdit
                               queue_packing_refund, register_actions,
                               saturday, save_refund_lines, set_stage, trim_packing_work)
 
-PackingStatus = Literal['packed', 'unable_to_find', 'pending', 'not_secured', 'find_vinny']
+PackingStatus = Literal['packed', 'unable_to_find', 'pending', 'not_secured', 'find_vinny', 'to_pack']
 SUMMARY_TABLES = ('Buyers', 'Buyer_Bills', 'Master_Bills', 'Items', 'Discrepancies')
 
 
@@ -165,6 +165,7 @@ class Quantities(Strict):
     unable_to_find: int = Field(default=0, ge=0)
     find_vinny: int = Field(default=0, ge=0)
     not_secured: int = Field(default=0, ge=0)
+    to_pack: int = Field(default=0, ge=0)
 
 
 class ItemChange(Strict):
@@ -307,6 +308,8 @@ def apply_save(db, buyer_id, body):
         if item.get('buyer_id') != buyer_id or item.get('dismissed'):
             raise ValueError('Item does not belong to this buyer.')
         quantities = change.quantities.model_dump() if change.quantities is not None else None
+        if quantities is not None and not quantities['to_pack']:
+            del quantities['to_pack']
         if quantities is not None and sum(quantities.values()) > max(0, available(item) - legacy[item['id']]):
             raise ValueError('Packing quantities exceed the remaining item quantity.')
         if item['revision'] != change.revision:
@@ -465,7 +468,7 @@ class ReportLine(Strict):
     id: str
     name: str = Field(min_length=1, max_length=500)
     quantity: int = Field(ge=1, le=10000)
-    status: Literal['pending', 'packed', 'passed'] = 'pending'
+    status: Literal['pending', 'to_pack', 'packed', 'passed'] = 'pending'
 
 
 class ReportEdit(Strict):
@@ -543,8 +546,9 @@ def finalize_packing(db, buyer_id, body):
                 if target == 'missing':
                     db['Discrepancies'][-1].update(reference=reference, master_bill_id=order['id'])
                 remaining -= quantity
-        if any(quantities.values()):
-            item.update(packing_work_status='pending', packing_work_quantities={})
+        if any(quantities.get(state) for state in ('packed', 'unable_to_find', 'find_vinny', 'not_secured')):
+            pending = {'to_pack': quantities['to_pack']} if quantities.get('to_pack') else {}
+            item.update(packing_work_status='pending', packing_work_quantities=pending)
     for row in visible(db['Discrepancies']):
         if row.get('buyer_id') != buyer_id or row.get('status') != 'open' or not row.get('packing_lines'):
             continue
@@ -560,10 +564,110 @@ def finalize_packing(db, buyer_id, body):
     return {'saved': True, 'mmu_date': day}
 
 
+class MmuTick(Strict):
+    buyer_id: str
+    id: str
+    line_id: str | None = None
+    revision: int
+    quantity: int = Field(gt=0)
+    packed: bool
+
+
+class MmuChecklistSave(Strict):
+    date: str
+    ticks: list[MmuTick] = Field(min_length=1, max_length=4)
+
+
+MMU_CHECKLIST_TABLES = ('MMU_Buyers', 'Buyers', 'Items', 'Buyer_Followups', 'Master_Bills', 'Discrepancies')
+
+
+def mmu_checklist(db, buyer_id):
+    buyer = get({'Buyers': visible(db['Buyers'])}, 'Buyers', buyer_id)
+    orders = {row['id']: row for row in visible(db['Master_Bills'])
+              if row['id'] not in (buyer.get('packing_hidden_orders') or [])}
+    legacy = legacy_refund_quantities(db, buyer_id)
+    items = [item for item in visible(db['Items']) if item.get('buyer_id') == buyer_id]
+    order_by_item = {item['id']: item.get('master_bill_id') for item in items}
+    rows = []
+    for report in visible(db['Discrepancies']):
+        if report.get('buyer_id') != buyer_id or report.get('status') != 'open':
+            continue
+        order = orders.get(report.get('master_bill_id') or order_by_item.get(report.get('item_id')), {})
+        for line in report_lines(report):
+            if line['status'] in ('to_pack', 'packed'):
+                rows.append({'id': report['id'], 'line_id': line['id'], 'revision': report['revision'],
+                             'label': 'Missing item', 'name': line['name'], 'quantity': line['quantity'],
+                             'packed': line['status'] == 'packed',
+                             'spreadsheet_url': safe_drive_link(order.get('spreadsheet_url'))})
+    for item in items:
+        order = orders.get(item.get('master_bill_id'))
+        if not order:
+            continue
+        quantities = trim_packing_work(item, max(0, available(item) - legacy[item['id']]))
+        quantity = quantities.get('to_pack', 0) + quantities.get('packed', 0)
+        if quantity:
+            rows.append({'id': item['id'], 'revision': item['revision'],
+                         'label': (order.get('hashtags') or [order['bill_name']])[0],
+                         'name': ' · '.join(filter(None, (item['item_name'], item.get('variation')))),
+                         'quantity': quantity, 'packed': not quantities.get('to_pack'),
+                         'spreadsheet_url': safe_drive_link(order.get('spreadsheet_url'))})
+    return rows
+
+
+def save_mmu_ticks(db, body):
+    if body.date != saturday():
+        raise HTTPException(409, 'This MMU has ended. Open the current roster.')
+    roster = {row.get('buyer_id') for row in active_rows(db, body.date)}
+    buyers = {tick.buyer_id for tick in body.ticks}
+    if not buyers <= roster:
+        raise HTTPException(409, 'A buyer is no longer on this MMU roster.')
+    current = {(buyer, row['id'], row.get('line_id')): row
+               for buyer in buyers for row in mmu_checklist(db, buyer)}
+    seen = set()
+    for tick in body.ticks:
+        key = (tick.buyer_id, tick.id, tick.line_id)
+        row = current.get(key)
+        if key in seen:
+            raise ValueError('An MMU line was included twice.')
+        seen.add(key)
+        if not row or row['quantity'] != tick.quantity or (
+                row['packed'] != tick.packed and row['revision'] != tick.revision):
+            raise HTTPException(409, 'An MMU item changed. Reload the checklist before retrying.')
+        if row['packed'] == tick.packed:
+            continue
+        state = 'packed' if tick.packed else 'to_pack'
+        if tick.line_id is not None:
+            report = get(db, 'Discrepancies', tick.id)
+            report.update(packing_lines=[
+                dict(line, status=state) if line['id'] == tick.line_id else line
+                for line in report_lines(report)
+            ], revision=report['revision'] + 1)
+        else:
+            item = get(db, 'Items', tick.id)
+            quantities = trim_packing_work(item, max(0, available(item) -
+                                           legacy_refund_quantities(db, tick.buyer_id)[tick.id]))
+            quantities.update(packed=0, to_pack=0)
+            quantities[state] = tick.quantity
+            item.update(packing_work_status='pending', packing_work_quantities=quantities,
+                        packing_work_updated_at=now(), revision=item['revision'] + 1)
+    return {'checklists': {buyer: mmu_checklist(db, buyer) for buyer in buyers}}
+
+
 def create_router(repo, admin):
     router = APIRouter(prefix='/api/packing-workspace', dependencies=[Depends(admin)])
 
     register_actions(router, repo)
+
+    @router.get('/mmu/checklist/{buyer_id}')
+    def checklist(buyer_id: str):
+        db = repo.read_tables(*MMU_CHECKLIST_TABLES)
+        if not any(row.get('buyer_id') == buyer_id for row in active_rows(db, saturday())):
+            raise HTTPException(404, 'Buyer is not on the current MMU roster.')
+        return {'items': mmu_checklist(db, buyer_id)}
+
+    @router.put('/mmu/checklist')
+    def checklist_save(body: MmuChecklistSave):
+        return repo.mutate(lambda db: save_mmu_ticks(db, body))
 
     @router.get('/hashtags')
     def hashtags(search: str = Query('', max_length=100), offset: int = Query(0, ge=0), include_orders: bool = False):

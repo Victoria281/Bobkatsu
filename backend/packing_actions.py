@@ -565,10 +565,12 @@ def complete_refunds(db, buyer_id, body):
 def register_actions(router, repo):
     @router.get('/mmu')
     def roster():
+        from .packing_workspace import workspace_key
+
         day = saturday()
         db = repo.read_tables('MMU_Buyers', 'Buyers')
         buyers = {row['id']: row for row in db['Buyers'] if not row.get('dismissed')}
-        return {'date': day, 'entries': [{'id': row['id'], 'handle': row['input_name'],
+        return {'date': day, 'workspace_key': workspace_key(repo), 'entries': [{'id': row['id'], 'handle': row['input_name'],
                 'buyer_id': row.get('buyer_id'), 'name': buyers.get(row.get('buyer_id'), {}).get('display_name'),
                 'status': row.get('packing_stage', 'not_started')} for row in active_rows(db, day)]}
 

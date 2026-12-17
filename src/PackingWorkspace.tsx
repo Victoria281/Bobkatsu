@@ -8,20 +8,20 @@ import {BillingSync,HashtagRefunds} from './WorkspaceBatches';
 import {readWorkspaceRoute,sectionRoute,workspacePath,type BuyerTab,type WorkspaceRoute,type WorkspaceTab} from './workspaceRoute';
 
 const statuses={
- packed:'Packed',unable_to_find:'Unable to find',pending:'Pending',not_secured:'Not secured',find_vinny:'Find Vinny',
+ packed:'Packed',unable_to_find:'Unable to find',pending:'Pending',not_secured:'Not secured',find_vinny:'Find Vinny',to_pack:'To pack',
 };
 type Status=keyof typeof statuses;
 type Buyer={id:string;display_name:string;username:string;count?:number;refund_total?:number|null;refund_amounts_pending?:number;refund_group?:RefundGroup;review_count?:number;follow_up?:boolean};
 type Tab=WorkspaceTab;
-const tabs:Record<Tab,string>={buyers:'Buyers',hashtags:'Hashtags',missing:'Missing items',refunds:'Refunds',hashtag_refunds:'Hashtag refunds',billing_sync:'Billing sync'};
+const tabs:Record<Tab,string>={mmu:'MMU',buyers:'Buyers',hashtags:'Hashtags',missing:'Missing items',refunds:'Refunds',hashtag_refunds:'Hashtag refunds',billing_sync:'Billing sync'};
 type Order={id:string;name:string;hashtags:string[];done:boolean;spreadsheet_url:string};
 type Quantities=Partial<Record<Exclude<Status,"pending">,number>>;
-const quantityStatuses=["packed","unable_to_find","find_vinny","not_secured"] as const;
+const quantityStatuses=["packed","unable_to_find","find_vinny","not_secured","to_pack"] as const;
 type Item={id:string;name:string;order_id:string;quantity:number;variation:string;pack_quantity:number;refund_pending_quantity:number;reopenable_quantity:number;unit_price:number|null;line_total:number|null;currency:string;quantities:Quantities;revision:number;status:Status;drive_url:string};
 type Addition={id:string;name:string;order_id:string;quantity:number;status:Status;drive_url?:string;line_total?:number};
 type Change={id:string;revision:number;status:Status;quantities?:Quantities};
 type Draft={changes:Change[];additions:Addition[];message:string;receipt?:{message_id:number;order_ids:string[];text:string;mmu_date?:string}};
-type ReportLine={id:string;name:string;quantity:number;status:'pending'|'packed'|'passed'};
+type ReportLine={id:string;name:string;quantity:number;status:'pending'|'to_pack'|'packed'|'passed'};
 type ReportEdit={id:string;revision:number;reference:string;lines:ReportLine[]};
 type Report=ReportEdit&{reference:string;description:string;status:string;drive_url:string};
 const emptyDraft=():Draft=>({changes:[],additions:[],message:''});
@@ -81,7 +81,7 @@ export function PackingWorkspace(){
   return()=>{active=false};
  },[]);
  useEffect(()=>{
-  if(!auth||buyerId||tab==='hashtag_refunds'||tab==='billing_sync')return;
+  if(!auth||buyerId||tab==='hashtag_refunds'||tab==='billing_sync'||tab==='mmu')return;
   let active=true;
   setLoading(true);setError('');
   const timer=window.setTimeout(()=>{
@@ -120,8 +120,7 @@ export function PackingWorkspace(){
      onOrdersLoaded={ids=>navigate({...route,orders:ids})} returnLabel={filterLabel||tabs[tab]} onBack={closeBuyer}/>:
      <section className="pw-card pw-directory"><button className="pw-back" onClick={closeBuyer}><ArrowLeft size={17}/> {tabs[tab]}</button>
       <p className={profileError?'pw-error':'pw-state'} role={profileError?'alert':'status'}>{profileError||'Loading buyer…'}</p></section>)
-    :<>
-     {tab==='buyers'&&!hashtag&&<MmuQueue onOpen={openBuyer}/>}
+    :tab==='mmu'?<MmuQueue onOpen={openBuyer}/>:<>
      {(hashtag||orderScope)&&<button className="pw-back" onClick={()=>pickTab('hashtags')}><ArrowLeft size={17}/> Hashtags</button>}
      <section className="pw-card pw-directory" aria-label={filterLabel?'Buyers under '+filterLabel:tabs[tab]}>
       {filterLabel&&<div className="pw-section-head"><h2>{filterLabel}</h2></div>}
@@ -304,8 +303,8 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
    .map(line=>'  • '+line.name+' × '+line.quantity+(report.reference?' ('+report.reference+')':'')));
   if(replacements.length)lines.push('- Missing items found',...replacements);
   if(!lines.length){
-   const hasIssues=items.some(item=>quantityStatuses.slice(1).some(state=>quantities(item)[state]))||
-    draft.additions.some(item=>item.status!=='pending');
+   const hasIssues=items.some(item=>(['unable_to_find','find_vinny','not_secured'] as const).some(state=>quantities(item)[state]))||
+    draft.additions.some(item=>item.status!=='pending'&&item.status!=='to_pack');
    if(!hasIssues)throw new Error('Enter packed quantities or packing issues before forming the message.');
    lines.push('We don’t have any items ready for you in this packing round. We’ll follow up on the outstanding items.');
   }
@@ -402,7 +401,7 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
    <summary>Missing item reports <span>{reports.length}</span></summary>
    <button className="pw-button" disabled={!!busy} onClick={()=>setReportEdit({id:crypto.randomUUID(),revision:0,reference:'',lines:[{id:crypto.randomUUID(),name:'',quantity:1,status:'pending'}]})}>Add missing report</button>
    {reports.length?reports.map(report=><article key={report.id}><strong>{report.reference||'Missing item'}</strong> <small>{report.status}</small>
-    <ul>{report.lines.map(line=><li key={line.id}>{line.name} × {line.quantity} · {line.status==='passed'?'Found and passed':line.status}</li>)}</ul>
+    <ul>{report.lines.map(line=><li key={line.id}>{line.name} × {line.quantity} · {line.status==='passed'?'Found and passed':line.status==='to_pack'?'To pack':line.status}</li>)}</ul>
     {report.drive_url&&<a className="pw-link" href={report.drive_url} target="_blank" rel="noreferrer">Open Drive photo <ExternalLink size={13}/></a>}
     <button className="pw-button" disabled={!!busy} onClick={()=>setReportEdit({id:report.id,revision:report.revision,reference:report.reference,lines:report.lines})}>Edit report items</button>
    </article>):<p className="pw-state">No missing item reports.</p>}
@@ -514,7 +513,7 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
       <label>Item<input required value={line.name} onChange={event=>update({name:event.target.value})}/></label>
       <label>Quantity<input required type="number" min={1} max={10000} value={line.quantity} onChange={event=>update({quantity:Number(event.target.value)})}/></label>
       <label>Status<select value={line.status} onChange={event=>update({status:event.target.value as ReportLine['status']})}>
-       <option value="pending">Pending</option><option value="packed">Packed</option><option value="passed">Found and passed previously</option>
+       <option value="pending">Pending</option><option value="to_pack">To pack</option><option value="packed">Packed</option><option value="passed">Found and passed previously</option>
       </select></label>
       <button className="pw-button" type="button" disabled={reportEdit.lines.length===1} onClick={()=>setReportEdit({...reportEdit,lines:reportEdit.lines.filter(row=>row.id!==line.id)})}>Remove line</button>
      </div>;

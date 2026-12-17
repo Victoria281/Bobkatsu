@@ -11,7 +11,7 @@ test('mobile workspace loads scoped lists and selected items and saves a packing
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in'}).click();
  const sections=page.getByRole('navigation',{name:'Workspace sections'});
- await expect(sections.getByRole('button')).toHaveText(['Buyers','Hashtags','Missing items','Refunds','Hashtag refunds','Billing sync']);
+ await expect(sections.getByRole('button')).toHaveText(['MMU','Buyers','Hashtags','Missing items','Refunds','Hashtag refunds','Billing sync']);
  await expect(page.getByText('Alyssa Tan',{exact:true})).toBeVisible();
  expect(requests).not.toContain('/api/data');
  expect(requests).not.toContain('/api/packing-workspace/buyers/101');
@@ -55,15 +55,18 @@ test('staff can queue buyers, edit a shared hashtag, and track a converted refun
  await page.goto('/');
  await page.getByLabel('Admin password').fill('demo-admin');
  await page.getByRole('button',{name:'Sign in'}).click();
+ await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'MMU',exact:true}).click();
  const queue=page.getByRole('region',{name:'Saturday MMU queue'});
  await queue.getByRole('button',{name:'Add usernames'}).click();
  await page.getByLabel('Paste usernames').fill('Missing items ppl\n@vinvinclub\nNew ppl\n@qye1dhds');
  await page.getByRole('button',{name:'Add to MMU'}).click();
- await expect(queue.locator('.pw-buyer')).toHaveCount(2);
- await expect(queue.locator('.pw-buyer').first()).toContainText('@vinvinclub');
+ await expect(queue.locator('.pw-mmu-buyer')).toHaveCount(2);
+ await expect(queue.locator('.pw-mmu-buyer').first()).toContainText('@vinvinclub');
  await queue.getByRole('button',{name:'Copy list'}).click();
  await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toBe('@vinvinclub\n@qye1dhds');
- await queue.getByRole('button',{name:/Alyssa Tan/}).click();
+ const alyssa=queue.locator('.pw-mmu-buyer').filter({hasText:'Alyssa Tan'});
+ await alyssa.locator('summary').click();
+ await alyssa.getByRole('button',{name:'Enter buyer'}).click();
  await expect(page.getByLabel('Packing status',{exact:true})).toHaveValue('not_started');
  await page.getByLabel('Packing status',{exact:true}).selectOption('find_vinny');
  await expect(page.getByRole('status')).toHaveCount(0);
@@ -313,8 +316,8 @@ test('manually added refunds can be deleted and a sent buyer stays in Saturday M
   headers:{'X-CSRF-Token':session.csrf},data:{order_ids:[],message_id:9876,text:'Demo packing message'},
  });
  expect(result.ok()).toBe(true);
- await page.getByRole('button',{name:'Buyers',exact:true}).last().click();
- await expect(page.getByRole('region',{name:'Saturday MMU queue'}).getByRole('button',{name:/Kai Chen/})).toContainText('Packed');
+ await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('button',{name:'MMU',exact:true}).click();
+ await expect(page.getByRole('region',{name:'Saturday MMU queue'}).locator('summary').filter({hasText:'Kai Chen'})).toContainText('Packed');
 });
 
 test('hashtag refunds adds a missed order item and queues items for multiple buyers',async({page})=>{
@@ -685,4 +688,73 @@ test('Hashtags search finds a named order without a hashtag',async({page})=>{
  await buyers.getByRole('button',{name:/Sarah Lee/}).click();
  await expect(page.getByRole('textbox',{name:'Search buyer hashtags'})).toHaveValue('Character collection');
  await expect(page.getByRole('checkbox',{name:'Character collection',exact:true})).toBeVisible();
+});
+
+test('MMU opens buyer checklists on demand and syncs four locally saved ticks',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await page.goto('/mmu');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ const queue=page.getByRole('region',{name:'Saturday MMU queue'});
+ await queue.getByRole('button',{name:'Add usernames'}).click();
+ await page.getByLabel('Paste usernames').fill('@sunnyside');
+ await page.getByRole('button',{name:'Add to MMU'}).click();
+ const buyer=queue.locator('.pw-mmu-buyer').filter({hasText:'Sarah Lee'});
+ await buyer.locator('summary').click();
+ await buyer.getByRole('button',{name:'Enter buyer'}).click();
+ await expect(page).toHaveURL(/\/buyers\/106\/packing\?from=mmu$/);
+ await page.getByRole('checkbox',{name:/thaibookfair/i}).check();
+ await page.getByRole('button',{name:'Load 1 order'}).click();
+ await page.getByRole('button',{name:'Add To pack unit to Acrylic stand'}).click();
+ await page.getByRole('button',{name:'Save to Google Sheets'}).click();
+ await expect(page.locator('.pw-notice')).toHaveText('Saved to Google Sheets.');
+
+ const session=await (await page.request.get('/api/auth/session')).json();
+ const headers={'X-CSRF-Token':session.csrf};
+ const sheet='https://docs.google.com/spreadsheets/d/demo/edit';
+ const update=await page.request.patch('/api/packing-workspace/orders/b1',{
+  headers,data:{hashtag:'#thaibookfair',original_hashtag:'#thaibookfair',spreadsheet_url:sheet,scope:'order'},
+ });
+ expect(update.ok()).toBe(true);
+ const report=await page.request.put('/api/packing-workspace/buyers/106/missing-report',{
+  headers,data:{id:crypto.randomUUID(),lines:['Charm','Pin','Print'].map(name=>({
+   id:crypto.randomUUID(),name,quantity:1,status:'to_pack',
+  }))},
+ });
+ expect(report.ok()).toBe(true);
+ await page.getByRole('button',{name:'MMU',exact:true}).last().click();
+ await expect(page).toHaveURL(/\/mmu$/);
+ await buyer.locator('summary').click();
+ await expect(buyer.getByRole('link',{name:/Open spreadsheet for Acrylic stand/})).toHaveAttribute('href',sheet);
+ await expect(buyer.getByRole('link',{name:/Open spreadsheet for Charm/})).toHaveCount(0);
+ const charm=buyer.getByRole('checkbox',{name:/Missing item.*Charm/});
+ await charm.check();
+ await expect(buyer.locator('li.packed').filter({hasText:'Charm'})).toHaveCount(1);
+ await page.reload();
+ await buyer.locator('summary').click();
+ await expect(charm).toBeChecked();
+ await buyer.getByRole('checkbox',{name:/Missing item.*Pin/}).check();
+ await buyer.getByRole('checkbox',{name:/Missing item.*Print/}).check();
+
+ let completeSave!:()=>void;
+ const waitForRelease=new Promise<void>(resolve=>{completeSave=resolve});
+ let attempts=0;
+ await page.route('**/api/packing-workspace/mmu/checklist',async route=>{
+  expect(route.request().postDataJSON().ticks).toHaveLength(4);
+  if(++attempts===1){
+   await waitForRelease;
+   return route.fulfill({status:502,json:{detail:'Test Sheets rejection'}});
+  }
+  await route.continue();
+ });
+ await buyer.getByRole('checkbox',{name:/Acrylic stand/}).check();
+ await expect(page.getByRole('dialog',{name:'Saving packing checklist'})).toBeVisible();
+ completeSave();
+ await expect(queue.getByRole('alert')).toHaveText('Test Sheets rejection');
+ await expect(buyer.locator('li.packed').filter({hasText:/Charm|Pin|Print|Acrylic stand/})).toHaveCount(4);
+ await queue.getByRole('button',{name:'Retry sync'}).click();
+ await expect(page.getByText('Packing checklist saved.')).toBeVisible();
+ await page.reload();
+ await buyer.locator('summary').click();
+ await expect(buyer.locator('li.packed').filter({hasText:/Charm|Pin|Print|Acrylic stand/})).toHaveCount(4);
 });

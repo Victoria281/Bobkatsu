@@ -30,11 +30,89 @@ export function WorkspaceModal({title,onClose,children}:{title:string;onClose:()
  </dialog>;
 }
 
-type Roster={date:string;entries:{id:string;handle:string;buyer_id:string|null;name:string|null;status:PackingStage}[]};
+type Roster={date:string;workspace_key:string;entries:{id:string;handle:string;buyer_id:string|null;name:string|null;status:PackingStage}[]};
+type MmuItem={id:string;line_id?:string;revision:number;label:string;name:string;quantity:number;packed:boolean;spreadsheet_url:string};
+type MmuTick=Pick<MmuItem,'id'|'line_id'|'revision'|'quantity'|'packed'>&{buyer_id:string};
+const mmuItemKey=(buyerId:string,item:Pick<MmuItem,'id'|'line_id'>)=>JSON.stringify([buyerId,item.id,item.line_id]);
+
+function MmuBuyer({entry,items,pending,load,onOpen,onTick}:{
+ entry:Roster['entries'][number];items:MmuItem[]|undefined;pending:Map<string,MmuTick>;
+ load:()=>Promise<void>;onOpen:()=>void;onTick:(item:MmuItem,packed:boolean)=>void;
+}){
+ const [loading,setLoading]=useState(false),[error,setError]=useState('');
+ const fetchItems=async()=>{
+  if(loading)return;
+  setLoading(true);setError('');
+  try{await load()}catch(reason){setError(errors(reason))}finally{setLoading(false)}
+ };
+ return <details className="pw-refund-row pw-mmu-buyer" onToggle={event=>{
+  if(event.currentTarget.open&&entry.buyer_id&&!items)void fetchItems();
+ }}>
+  <summary><strong>{entry.name||entry.handle}</strong><small>{entry.name?entry.handle+' · ':''}
+   {entry.buyer_id?packingStages[entry.status]:'Buyer not matched'}</small></summary>
+  {entry.buyer_id&&<>
+   <div className="pw-mmu-buyer-actions"><button className="pw-button" onClick={onOpen}>Enter buyer</button></div>
+   {loading&&<p className="pw-state" role="status">Loading items…</p>}
+   {error&&<div className="pw-mmu-buyer-actions"><p className="pw-error" role="alert">{error}</p>
+    <button className="pw-button" onClick={()=>void fetchItems()}>Retry loading items</button></div>}
+   {items?.length===0&&<p className="pw-state">No items marked To pack.</p>}
+   {!!items?.length&&<ul className="pw-mmu-items">{items.map(item=>{
+    const key=mmuItemKey(entry.buyer_id!,item),packed=pending.get(key)?.packed??item.packed;
+    return <li key={key} className={packed?'packed':''}>
+     {item.spreadsheet_url&&<a className="pw-link" href={item.spreadsheet_url} target="_blank" rel="noreferrer"
+      aria-label={'Open spreadsheet for '+item.name}><ExternalLink size={16}/> <span>Spreadsheet</span></a>}
+     <label><input type="checkbox" checked={packed} onChange={event=>onTick(item,event.target.checked)}/>
+      <span><strong>{item.label}</strong> · {item.name} × {item.quantity}</span></label>
+    </li>;
+   })}</ul>}
+  </>}
+ </details>;
+}
+
 export function MmuQueue({onOpen}:{onOpen:(buyer:{id:string;display_name:string;username:string})=>void}){
  const [data,setData]=useState<Roster|null>(null),[edit,setEdit]=useState(false),[text,setText]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState('');
+ const [checklists,setChecklists]=useState<Record<string,MmuItem[]>>({});
+ const [pending,setPending]=useState<MmuTick[]>([]),[syncing,setSyncing]=useState(false),[syncError,setSyncError]=useState('');
+ const inFlight=useRef(false);
+ const storageKey=data?'mmu-checklist:'+data.workspace_key+':'+data.date:'';
  const refresh=async()=>setData(await api('/packing-workspace/mmu'));
  useEffect(()=>{refresh().catch(error=>setError(errors(error)))},[]);
+ useEffect(()=>{
+  if(!storageKey)return;
+  try{
+   const saved=JSON.parse(localStorage.getItem(storageKey)||'[]');
+   setPending(Array.isArray(saved)?saved:[]);
+  }catch(reason){setSyncError(errors(reason))}
+ },[storageKey]);
+ const persist=(next:MmuTick[])=>{
+  localStorage.setItem(storageKey,JSON.stringify(next));setPending(next);
+ };
+ const sync=async(ticks:MmuTick[])=>{
+  if(!data||!ticks.length||inFlight.current)return;
+  inFlight.current=true;setSyncing(true);setSyncError('');
+  let remaining=ticks;
+  try{
+   while(remaining.length){
+    const result=await api('/packing-workspace/mmu/checklist','PUT',{date:data.date,ticks:remaining.slice(0,4)});
+    setChecklists(previous=>({...previous,...result.checklists}));
+    remaining=remaining.slice(4);persist(remaining);
+   }
+   setNotice('Packing checklist saved.');
+  }catch(reason){setSyncError(errors(reason))}
+  finally{inFlight.current=false;setSyncing(false)}
+ };
+ const pendingByItem=new Map(pending.map(tick=>[mmuItemKey(tick.buyer_id,tick),tick]));
+ const tickItem=(buyerId:string,item:MmuItem,packed:boolean)=>{
+  if(inFlight.current)return;
+  const key=mmuItemKey(buyerId,item);
+  const next=pending.filter(tick=>mmuItemKey(tick.buyer_id,tick)!==key);
+  if(packed!==item.packed)next.push({buyer_id:buyerId,id:item.id,line_id:item.line_id,
+   revision:item.revision,quantity:item.quantity,packed});
+  try{
+   persist(next);setNotice('');
+   if(next.length>=4)void sync(next);
+  }catch(reason){setSyncError(errors(reason))}
+ };
  return <section className="pw-card" aria-label="Saturday MMU queue">
   <div className="pw-section-head"><h2>{data?dateLabel(data.date)+' MMU':'Saturday MMU'}</h2><div className="pw-actions">
    <button className="pw-button" disabled={!data} onClick={()=>{setError('');setEdit(true)}}><Plus size={16}/> Add usernames</button>
@@ -42,9 +120,25 @@ export function MmuQueue({onOpen}:{onOpen:(buyer:{id:string;display_name:string;
     try{await navigator.clipboard.writeText(data!.entries.map(row=>row.handle).join('\n'));setNotice('MMU list copied.')}catch(e){setError(errors(e))}
    }}><Clipboard size={16}/> Copy list</button>
   </div></div>
-  {data?.entries.map(row=><button type="button" className="pw-buyer" key={row.id} disabled={!row.buyer_id} onClick={()=>{
-   if(row.buyer_id)onOpen({id:row.buyer_id,display_name:row.name||row.handle,username:row.handle.slice(1)});
-  }}><span className="pw-avatar">{row.handle.slice(1,3).toUpperCase()}</span><span><strong>{row.name||row.handle}</strong><small>{row.name?row.handle+' · ':''}{row.buyer_id?packingStages[row.status]:'Buyer not matched'}</small></span></button>)}
+  {(pending.length>0||syncError)&&<div className="pw-mmu-buyer-actions">
+   {!!pending.length&&<><small>{pending.length} {pending.length===1?'change':'changes'} saved on this device</small>
+    <button className="pw-button" disabled={syncing} onClick={()=>void sync(pending)}>{syncError?'Retry sync':'Sync now'}</button></>}
+   {syncError&&<p className="pw-error" role="alert">{syncError}</p>}
+   {syncError&&!!pending.length&&<button className="pw-button" disabled={syncing} onClick={()=>{
+    if(!window.confirm('Discard unsynced checklist changes and reload the roster?'))return;
+    try{persist([]);setSyncError('');window.location.reload()}catch(reason){setSyncError(errors(reason))}
+   }}>Discard local changes</button>}
+  </div>}
+  {data?.entries.map(row=><MmuBuyer key={row.id} entry={row} items={row.buyer_id?checklists[row.buyer_id]:undefined}
+   pending={pendingByItem} load={async()=>{
+    if(!row.buyer_id)return;
+    const result=await api('/packing-workspace/mmu/checklist/'+encodeURIComponent(row.buyer_id));
+    setChecklists(previous=>({...previous,[row.buyer_id!]:result.items}));
+   }} onOpen={()=>{if(row.buyer_id)onOpen({id:row.buyer_id,display_name:row.name||row.handle,username:row.handle.slice(1)})}}
+   onTick={(item,packed)=>{if(row.buyer_id)tickItem(row.buyer_id,item,packed)}}/>)}
+  {syncing&&<WorkspaceModal title="Saving packing checklist" onClose={()=>{}}>
+   <p role="status">Saving changes to Google Sheets…</p>
+  </WorkspaceModal>}
   {data&&!data.entries.length&&<p className="pw-state">No buyers queued for this MMU.</p>}
   {notice&&<p className="pw-state" role="status">{notice}</p>}
   {!edit&&error&&<p className="pw-error" role="alert">{error}</p>}

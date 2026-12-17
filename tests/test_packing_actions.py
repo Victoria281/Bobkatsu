@@ -418,3 +418,29 @@ def test_edit_only_one_order_can_move_it_to_an_existing_hashtag():
     assert staying['hashtags'] == ['#CF23'] and 'spreadsheet_id' not in staying
     assert destination['hashtags'] == ['#New'] and 'spreadsheet_id' not in destination
     assert item['master_bill_id'] == moving['id']
+
+
+def test_mmu_ticking_and_retry_preserve_remaining_packing_work():
+    from backend.packing_actions import saturday
+    from backend.packing_workspace import Finalize, MmuChecklistSave, finalize_packing, save_mmu_ticks
+
+    db = empty()
+    buyer = add(db, 'Buyers', username='buyer')
+    order = add(db, 'Master_Bills', bill_name='Order')
+    pending = add(db, 'Items', buyer_id=buyer['id'], master_bill_id=order['id'], item_name='Pending charm',
+                  ordered_quantity=3, allocations={'pending': 3},
+                  packing_work_quantities={'packed': 1, 'to_pack': 2})
+    item = add(db, 'Items', buyer_id=buyer['id'], master_bill_id=order['id'], item_name='Pin',
+               ordered_quantity=3, allocations={'pending': 3},
+               packing_work_quantities={'to_pack': 2, 'unable_to_find': 1})
+    day = saturday()
+    append_roster(db, day, ['@buyer'])
+    batch = MmuChecklistSave(date=day, ticks=[{'buyer_id': buyer['id'], 'id': item['id'],
+        'revision': item['revision'], 'quantity': 2, 'packed': True}])
+    result = save_mmu_ticks(db, batch)
+    assert save_mmu_ticks(db, batch) == result
+    assert item['allocations'] == {'pending': 3}
+    assert item['packing_work_quantities'] == {'packed': 2, 'to_pack': 0, 'unable_to_find': 1}
+    finalize_packing(db, buyer['id'], Finalize(order_ids=[order['id']], message_id=1, text='Packed'))
+    assert item['allocations']['received'] == 2
+    assert pending['packing_work_quantities'] == {'to_pack': 2}
