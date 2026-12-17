@@ -1,5 +1,38 @@
 import {expect,test} from '@playwright/test';
 
+test('a packed hashtag can be marked done without sending to Telegram',async({page})=>{
+ await page.goto('/');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ await page.getByRole('button',{name:/Alyssa Tan/}).click();
+ await page.getByRole('button',{name:'Add hashtag',exact:true}).click();
+ await page.getByRole('dialog').getByLabel('Hashtag',{exact:true}).fill('#DONE BUTTON TEST');
+ await page.getByRole('dialog').getByRole('button',{name:'Save',exact:true}).click();
+ await page.getByRole('checkbox',{name:/DONE BUTTON TEST/}).check();
+ await page.getByRole('button',{name:'Load 1 order'}).click();
+ const order=page.locator('.pw-loaded').filter({has:page.getByRole('heading',{name:'#DONE BUTTON TEST',exact:true})});
+ await order.getByRole('button',{name:'Add items',exact:true}).click();
+ await order.getByLabel('Item name',{exact:true}).fill('Done test badge');
+ await order.getByRole('button',{name:'Add to draft',exact:true}).click();
+ await page.getByRole('button',{name:'Save to Google Sheets',exact:true}).click();
+ await expect(page.locator('.pw-notice')).toContainText('Saved to Google Sheets');
+ const pack=order.getByRole('button',{name:'Pack all pending'});
+ for(let index=0;index<await pack.count();index++){
+  if(await pack.nth(index).isEnabled())await pack.nth(index).click();
+ }
+ let sent=false;
+ page.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/packing-workspace/telegram')sent=true});
+ await order.getByRole('button',{name:'Mark as done',exact:true}).click();
+ await expect(page.locator('.pw-notice')).toContainText('#DONE BUTTON TEST moved to Done.');
+ const done=page.locator('.pw-done');
+ await done.locator('summary').click();
+ await expect(done.getByRole('checkbox',{name:/DONE BUTTON TEST/})).toBeVisible();
+ await page.reload();
+ await page.locator('.pw-done summary').click();
+ await expect(page.locator('.pw-done').getByRole('checkbox',{name:/DONE BUTTON TEST/})).toBeVisible();
+ expect(sent).toBe(false);
+});
+
 test('mobile workspace loads scoped lists and selected items and saves a packing draft',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  const requests:string[]=[];
@@ -725,9 +758,10 @@ test('MMU opens buyer checklists on demand and syncs four locally saved ticks',a
  expect(report.ok()).toBe(true);
  await page.getByRole('button',{name:'MMU',exact:true}).last().click();
  await expect(page).toHaveURL(/\/mmu$/);
- const tags=buyer.getByText('Missing #vininstocks',{exact:true});
- await expect(tags).toBeAttached();
- await expect(tags).toBeHidden();
+ const tags=buyer.locator('.pw-mmu-buyer-tags');
+ await expect(tags).toContainText('Missing #vininstocks');
+ await expect(tags).toContainText('To pack: #thaibookfair');
+ await expect(tags).toBeVisible();
  await page.setViewportSize({width:1200,height:844});
  await expect(tags).toBeVisible();
  await page.setViewportSize({width:390,height:844});
@@ -765,4 +799,26 @@ test('MMU opens buyer checklists on demand and syncs four locally saved ticks',a
  await page.reload();
  await buyer.locator('summary').click();
  await expect(buyer.locator('li.packed').filter({hasText:/Charm|Pin|Print|Acrylic stand/})).toHaveCount(4);
+});
+
+test('MMU shows all packing hashtags in the compact summary on mobile and desktop',async({page})=>{
+ await page.route('**/api/packing-workspace/mmu',route=>route.fulfill({json:{
+  date:'2026-12-19',workspace_key:'all-tags-test',entries:[{
+   id:'all-tags',handle:'@testbuyer',buyer_id:'testbuyer',name:'Multiple hashtag buyer',status:'not_started',
+   tags:[],missing_references:[],has_missing:false,
+   packing_references:['#first_order','#second_order','#third_order','#fourth_order'],
+  }],
+ }}));
+ await page.setViewportSize({width:390,height:844});
+ await page.goto('/mmu');
+ await page.getByLabel('Admin password').fill('demo-admin');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ const line=page.locator('.pw-mmu-buyer-tags');
+ await expect(line).toHaveText('To pack: #first_order · #second_order · #third_order · #fourth_order');
+ await expect(line).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ expect(await line.evaluate(element=>element.scrollHeight<=element.clientHeight&&element.scrollWidth<=element.clientWidth)).toBe(true);
+ await page.setViewportSize({width:1200,height:844});
+ await expect(line).toBeVisible();
+ expect(await line.evaluate(element=>element.scrollHeight<=element.clientHeight&&element.scrollWidth<=element.clientWidth)).toBe(true);
 });

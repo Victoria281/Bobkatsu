@@ -116,6 +116,11 @@ def reopen_packing(db, buyer_id, body):
             raise ValueError('The item does not belong to this buyer order.')
     elif not bills and not items:
         raise ValueError('The order does not belong to this buyer.')
+    done_orders = buyer.get('packing_done_orders', [])
+    reopened_ids = {item['master_bill_id'] for item in items} | (order_ids if not body.item_id else set())
+    remaining_done = [key for key in done_orders if key not in reopened_ids]
+    if remaining_done != done_orders:
+        buyer.update(packing_done_orders=remaining_done, revision=buyer['revision']+1)
     changed = {}
     reopened_units = reopened_orders = 0
     for item in items:
@@ -195,6 +200,10 @@ class PackingSave(Strict):
     additions: list[ItemAddition] = Field(default_factory=list, max_length=500)
 
 
+class MarkPackingDone(PackingSave):
+    order_id: str
+
+
 class PackingMessage(Strict):
     text: str = Field(min_length=1, max_length=4096)
 
@@ -232,6 +241,7 @@ def order_summary(db, buyer_id):
     references = {str(row.get('reference') or '').strip().casefold().lstrip('#') for row in open_reports}
     reported_orders = {row.get('master_bill_id') for row in open_reports}
     hidden = set(get(db, 'Buyers', buyer_id).get('packing_hidden_orders', []))
+    marked_done = set(get(db, 'Buyers', buyer_id).get('packing_done_orders', []))
     order_ids = dict.fromkeys([row['master_bill_id'] for row in own_bills] + list(by_order))
     result = []
     for key in order_ids:
@@ -244,6 +254,9 @@ def order_summary(db, buyer_id):
         items = by_order[key]
         done = all(not available(item) and not (item.get('allocations') or {}).get('missing') for item in items) if items else any(
             bill.get('master_bill_id') == key and bill.get('collection_status') == 'collected' for bill in own_bills)
+        if key in marked_done:
+            done = all(work_quantities(item).get('packed', 0) >= available(item)
+                       and not (item.get('allocations') or {}).get('missing') for item in items)
         result.append({'id': key, 'name': order['bill_name'], 'hashtags': tags, 'done': done and not has_report,
                        'spreadsheet_url': order.get('spreadsheet_url') or ''})
     return result
@@ -341,6 +354,27 @@ def apply_save(db, buyer_id, body):
         item.update(verified=True, packing_work_status=entry.status, packing_work_updated_at=now(),
                     drive_url=entry.drive_url)
     return {'saved': len(body.changes) + len(body.additions)}
+
+
+def mark_packing_done(db, buyer_id, body):
+    buyer = get({'Buyers': visible(db['Buyers'])}, 'Buyers', buyer_id)
+    order = next((row for row in order_summary(db, buyer_id) if row['id'] == body.order_id), None)
+    if not order:
+        raise ValueError('The order does not belong to this buyer.')
+    for change in body.changes:
+        item = get(db, 'Items', change.id)
+        if item.get('master_bill_id') != body.order_id:
+            raise ValueError('Only include packing changes for this order.')
+    if any(entry.order_id != body.order_id for entry in body.additions):
+        raise ValueError('Only include packing changes for this order.')
+    apply_save(db, buyer_id, body)
+    done_orders = buyer.setdefault('packing_done_orders', [])
+    if body.order_id not in done_orders:
+        done_orders.append(body.order_id)
+        buyer['revision'] += 1
+    if not next(row for row in order_summary(db, buyer_id) if row['id'] == body.order_id)['done']:
+        raise ValueError('Pack all remaining units and resolve missing item reports before marking this order done.')
+    return {'done': True}
 
 
 REFUND_GROUPS = ('urgent', 'vinny_to_check', 'other')
@@ -581,6 +615,25 @@ class MmuChecklistSave(Strict):
 MMU_CHECKLIST_TABLES = ('MMU_Buyers', 'Buyers', 'Items', 'Buyer_Followups', 'Master_Bills', 'Discrepancies')
 
 
+def mmu_packing_references(db, buyer_ids):
+    buyers = {row['id']: row for row in visible(db['Buyers']) if row['id'] in buyer_ids}
+    orders = {row['id']: row for row in visible(db['Master_Bills'])}
+    legacy = {buyer: legacy_refund_quantities(db, buyer) for buyer in buyers}
+    references = {buyer: {} for buyer in buyers}
+    for item in visible(db['Items']):
+        buyer_id = item.get('buyer_id')
+        if buyer_id not in buyers:
+            continue
+        order = orders.get(item.get('master_bill_id'))
+        if not order or order['id'] in (buyers[buyer_id].get('packing_hidden_orders') or []):
+            continue
+        quantities = trim_packing_work(item, max(0, available(item) - legacy[buyer_id][item['id']]))
+        if quantities.get('to_pack', 0):
+            for label in order.get('hashtags') or [order['bill_name']]:
+                references[buyer_id].setdefault(label.strip().casefold(), label)
+    return {buyer: list(labels.values()) for buyer, labels in references.items()}
+
+
 def mmu_checklist(db, buyer_id):
     buyer = get({'Buyers': visible(db['Buyers'])}, 'Buyers', buyer_id)
     orders = {row['id']: row for row in visible(db['Master_Bills'])
@@ -607,7 +660,8 @@ def mmu_checklist(db, buyer_id):
         quantity = quantities.get('to_pack', 0) + quantities.get('packed', 0)
         if quantity:
             rows.append({'id': item['id'], 'revision': item['revision'],
-                         'label': (order.get('hashtags') or [order['bill_name']])[0],
+                         'label': ' · '.join(order.get('hashtags') or [order['bill_name']]),
+                         'references': order.get('hashtags') or [order['bill_name']],
                          'name': ' · '.join(filter(None, (item['item_name'], item.get('variation')))),
                          'quantity': quantity, 'packed': not quantities.get('to_pack'),
                          'spreadsheet_url': safe_drive_link(order.get('spreadsheet_url'))})
@@ -833,6 +887,10 @@ def create_router(repo, admin):
     @router.post('/buyers/{key}/reopen')
     def reopen(key: str, body: ReopenPacking):
         return repo.mutate(lambda db: reopen_packing(db, key, body))
+
+    @router.post('/buyers/{key}/mark-done')
+    def mark_done(key: str, body: MarkPackingDone):
+        return repo.mutate(lambda db: mark_packing_done(db, key, body))
 
     @router.put('/buyers/{key}/items/{item}/price')
     def item_price(key: str, item: str, body: PackingPrice):

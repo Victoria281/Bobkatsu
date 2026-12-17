@@ -566,18 +566,20 @@ def complete_refunds(db, buyer_id, body):
 def register_actions(router, repo):
     @router.get('/mmu')
     def roster():
-        from .packing_workspace import visible, workspace_key
+        from .packing_workspace import mmu_packing_references, visible, workspace_key
 
         day = saturday()
-        db = repo.read_tables('MMU_Buyers', 'Buyers', 'Discrepancies')
+        db = repo.read_tables('MMU_Buyers', 'Buyers', 'Discrepancies', 'Items', 'Master_Bills', 'Buyer_Followups')
         buyers = {row['id']: row for row in visible(db['Buyers'])}
+        queue = active_rows(db, day)
+        packing = mmu_packing_references(db, {row.get('buyer_id') for row in queue})
         missing = defaultdict(dict)
         for report in visible(db['Discrepancies']):
             if report.get('status') == 'open':
                 reference = (report.get('reference') or '').strip()
                 missing[report.get('buyer_id')].setdefault(reference.casefold(), reference)
         entries = []
-        for row in active_rows(db, day):
+        for row in queue:
             buyer_id = row.get('buyer_id')
             buyer = buyers.get(buyer_id, {})
             references = missing.get(buyer_id)
@@ -585,6 +587,7 @@ def register_actions(router, repo):
                             'buyer_id': buyer_id, 'name': buyer.get('display_name'),
                             'status': row.get('packing_stage', 'not_started'),
                             'tags': buyer.get('tags') or [],
+                            'packing_references': packing.get(buyer_id, []),
                             'missing_references': list(filter(None, references.values())) if references else [],
                             'has_missing': bool(references)})
         return {'date': day, 'workspace_key': workspace_key(repo), 'entries': entries}

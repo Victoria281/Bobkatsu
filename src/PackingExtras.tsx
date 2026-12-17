@@ -31,9 +31,9 @@ export function WorkspaceModal({title,onClose,children}:{title:string;onClose:()
 }
 
 type RosterEntry={id:string;handle:string;buyer_id:string|null;name:string|null;status:PackingStage;
- tags:string[];missing_references:string[];has_missing:boolean};
+ tags:string[];missing_references:string[];has_missing:boolean;packing_references?:string[]};
 type Roster={date:string;workspace_key:string;entries:RosterEntry[]};
-type MmuItem={id:string;line_id?:string;revision:number;label:string;name:string;quantity:number;packed:boolean;spreadsheet_url:string};
+type MmuItem={id:string;line_id?:string;revision:number;label:string;references?:string[];name:string;quantity:number;packed:boolean;spreadsheet_url:string};
 type MmuTick=Pick<MmuItem,'id'|'line_id'|'revision'|'quantity'|'packed'>&{buyer_id:string};
 const mmuItemKey=(buyerId:string,item:Pick<MmuItem,'id'|'line_id'>)=>JSON.stringify([buyerId,item.id,item.line_id]);
 
@@ -47,7 +47,12 @@ function MmuBuyer({entry,items,pending,load,onOpen,onTick}:{
   setLoading(true);setError('');
   try{await load()}catch(reason){setError(errors(reason))}finally{setLoading(false)}
  };
- const tagLine=[...new Set([...(entry.has_missing?['Missing',...entry.missing_references]:[]),...entry.tags])].join(' ');
+ const packingReferences=items?items.filter(item=>item.label!=='Missing item'&&
+  !(pending.get(mmuItemKey(entry.buyer_id!,item))?.packed??item.packed)).flatMap(item=>item.references??[item.label])
+  :entry.packing_references??[];
+ const uniqueReferences=[...new Map(packingReferences.map(reference=>[reference.trim().toLowerCase(),reference])).values()];
+ const tagLine=[uniqueReferences.length?'To pack: '+uniqueReferences.join(' · '):'',
+  entry.has_missing?['Missing',...entry.missing_references].join(' '):'',...entry.tags].filter(Boolean).join(' · ');
  const allChecked=!!items?.length&&items.every(item=>pending.get(mmuItemKey(entry.buyer_id!,item))?.packed??item.packed);
  const packed=entry.status==='packed'||allChecked;
  return <details className={'pw-refund-row pw-mmu-buyer'+(packed?' is-packed':'')} onToggle={event=>{
@@ -107,6 +112,7 @@ export function MmuQueue({onOpen}:{onOpen:(buyer:{id:string;display_name:string;
     setChecklists(previous=>({...previous,...result.checklists}));
     remaining=remaining.slice(4);persist(remaining);
    }
+   await refresh();
    setNotice('Packing checklist saved.');
   }catch(reason){setSyncError(errors(reason))}
   finally{inFlight.current=false;setSyncing(false)}

@@ -364,6 +364,8 @@ Open the app root for **Buyers**, **Hashtags**, **Missing items**, and **Refunds
 
 **Save locally** stores a draft in the current browser. **Save to Google Sheets** commits the item additions and packing work statuses to Bobkatsu's configured repository. In demo mode it writes to the demo repository. These packing work statuses are separate from historical receipt and refund quantities.
 
+Use **Mark as done** on a loaded buyer hashtag to save its packing changes and move it into **Done** without sending a Telegram message. All remaining units must be packed and linked missing-item reports resolved. This does not record collection or a refund payment. **Mark not packed** reopens it; newly added pending items also bring it back into the ongoing list.
+
 Existing Google Drive references are opened on demand. To send the editable packing message to your channel, configure `PACKING_TELEGRAM_BOT_TOKEN` and `PACKING_TELEGRAM_CHAT_ID` on the server and give that bot posting access to the channel. The app asks before sending. It never sends to a buyer automatically.
 
 The Buyers tab includes a dated Saturday MMU queue in Singapore time. Paste one `@username` per line to preserve priority order. Headers are ignored and duplicate buyers are skipped. Unknown handles stay in the queue for review. Start packing from a buyer profile to join the queue. **Not packing** removes the buyer from the active queue while preserving saved records.

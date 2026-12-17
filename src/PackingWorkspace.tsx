@@ -268,6 +268,18 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
   });
  };
  const orderRouteKey=JSON.stringify(routeOrders);
+ const markDone=(order:Order)=>run('Marking as done…',async()=>{
+  const itemIds=new Set(items.filter(item=>item.order_id===order.id).map(item=>item.id));
+  await api(endpoint+'/mark-done','POST',{
+   order_id:order.id,
+   changes:draft.changes.filter(change=>itemIds.has(change.id)),
+   additions:draft.additions.filter(item=>item.order_id===order.id),
+  });
+  keepPackingDraft({...draft,changes:draft.changes.filter(change=>!itemIds.has(change.id)),
+   additions:draft.additions.filter(item=>item.order_id!==order.id)});
+  await summary();await loadItems(loaded);
+  setNotice((order.hashtags[0]||order.name)+' moved to Done.');
+ });
  useEffect(()=>{
   const ids=(JSON.parse(orderRouteKey) as string[]).filter(id=>orders.some(order=>order.id===id));
   setSelected(ids);
@@ -410,6 +422,8 @@ function BuyerOrders({initial,initialQuery,profileTab,onProfileTab,routeOrders,o
   {loadedOrders.map(order=><section className="pw-card pw-loaded" key={order.id}>
    <div className="pw-section-head"><div><h2>{order.hashtags.join(' · ')||order.name}</h2>{order.hashtags.length>0&&<p>{order.name}</p>}</div>
     <div className="pw-actions">{sheetUrl(order.spreadsheet_url)&&<a className="pw-button" href={order.spreadsheet_url} target="_blank" rel="noreferrer">Open spreadsheet <ExternalLink size={15}/></a>}<button className="pw-button" disabled={!!busy} onClick={()=>openOrder(order)}>Edit hashtag &amp; link</button>
+    {!order.done&&<button className="pw-primary" disabled={!!busy||!!draft.receipt}
+     onClick={()=>void markDone(order)}>Mark as done</button>}
     {(order.done||items.some(item=>item.order_id===order.id&&(item.reopenable_quantity>0||!!quantities(item).packed)))&&
      <button className="pw-button" disabled={!!busy||!!draft.receipt} onClick={()=>reopen(order)}>Mark {order.hashtags[0]||'order'} not packed</button>}
    </div></div>
