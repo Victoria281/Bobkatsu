@@ -166,7 +166,7 @@ export function BillingSync(){
   }}>
    <label>Telegram usernames<textarea rows={7} required maxLength={15000} value={text}
     placeholder={'@buyer_one\n@buyer_two'} disabled={busy||isRunning} onChange={event=>setText(event.target.value)}/></label>
-   <p className="pw-helper">Paste usernames to sync new billing messages from approved chats with a completed historical import.</p>
+   <p className="pw-helper">Paste usernames to sync billing messages. First-time buyers are matched to private Telegram chats and scanned for recent bills.</p>
    <button className="pw-primary" disabled={busy||isRunning||!text.trim()}>{busy?'Starting sync…':'Sync new billing messages'}</button>
   </form>
   {job&&<p role="status">Billing sync {label(job.job_status)} · {completed} {completed===1?'buyer':'buyers'} synced</p>}

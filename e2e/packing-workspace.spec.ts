@@ -367,12 +367,13 @@ test('billing sync resolves pasted usernames and reports skipped buyers',async({
   const result=await page.request.get('/api/imports/'+id);
   return (await result.json()).job_status;
  }).toBe('completed');
- await page.getByLabel('Telegram usernames').fill('@QYE1DHDS, oldalyssa\nmissing_fixture\n@peachykai');
+ await page.getByLabel('Telegram usernames').fill('@QYE1DHDS, oldalyssa\nmissing_fixture\n@peachykai\n@newbuyer');
  await page.getByRole('button',{name:'Sync new billing messages'}).click();
- await expect(page.getByRole('status')).toHaveText('Billing sync completed · 1 buyer synced');
+ await expect(page.getByRole('status')).toHaveText('Billing sync completed · 3 buyers synced');
  await expect(page.locator('.pw-sync-cards article').filter({hasText:'@qye1dhds'})).toContainText('Done');
- await expect(page.getByText('@missing_fixture · Buyer not found',{exact:true})).toBeVisible();
- await expect(page.getByText('@peachykai · Complete historical import first',{exact:true})).toBeVisible();
+ await expect(page.getByText('@missing_fixture · No matching private Telegram chat',{exact:true})).toBeVisible();
+ await expect(page.locator('.pw-sync-cards article').filter({hasText:'@peachykai'})).toContainText('Done');
+ await expect(page.locator('.pw-sync-cards article').filter({hasText:'@newbuyer'})).toContainText('Done');
 });
 
 test('billing sync shows progress cards and submits hashtag and item edits together',async({page})=>{

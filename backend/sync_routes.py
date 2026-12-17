@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import json
 import re
@@ -30,8 +29,6 @@ def resolve_sync_usernames(importer, text):
         raise ValueError('Enter 1 to 200 Telegram usernames, separated by spaces, commas or new lines.')
     matches = {handle: [] for handle in handles}
     for buyer in importer.buyers():
-        if buyer.get('ignored'):
-            continue
         names = {(value or '').strip().lstrip('@').casefold()
                  for value in [buyer.get('username'), *(buyer.get('aliases') or [])]}
         for handle in names.intersection(matches):
@@ -44,10 +41,10 @@ def resolve_sync_usernames(importer, text):
             skipped.append({'handle': handle, 'reason': 'Matches multiple buyers' if match else 'Buyer not found'})
             continue
         buyer = match[0]
-        if buyer['excluded_from_import'] or buyer['approval_status'] != 'approved':
+        if buyer.get('ignored') or buyer['excluded_from_import'] or buyer['approval_status'] != 'approved':
             skipped.append({'handle': handle, 'reason': 'Buyer is excluded or awaiting approval'})
-        elif not buyer.get('telegram_user_id') or buyer['historical_import_status'] != 'imported':
-            skipped.append({'handle': handle, 'reason': 'Complete historical import first'})
+        elif not buyer.get('telegram_user_id'):
+            skipped.append({'handle': handle, 'reason': 'Telegram chat not linked'})
         else:
             selected.setdefault(buyer['id'], handle)
     return selected, skipped
@@ -161,14 +158,59 @@ def create_router(repository, importer, reader, admin):
         return importer.start(ids,job_type='incremental')
 
     @router.post('/sync/usernames')
-    def sync_usernames(body: UsernameSync):
-        selected, skipped = resolve_sync_usernames(importer, body.usernames)
-        job = importer.start(list(selected), job_type='incremental') if selected else None
+    async def sync_usernames(body: UsernameSync):
+        from fastapi.concurrency import run_in_threadpool
+
+        selected, skipped = await run_in_threadpool(resolve_sync_usernames, importer, body.usernames)
+        unresolved = {row['handle'] for row in skipped
+                      if row['reason'] in ('Buyer not found', 'Telegram chat not linked')}
+        if unresolved:
+            dialogs = await importer.discover()
+            def link():
+                from .buyer_workflows import attach_contact
+
+                contacts = {str(row['telegram_user_id']): row for row in repository.operational_all('contacts')}
+
+                def persist(db):
+                    buyers = {str(row['telegram_user_id']): row for row in importer.buyers(db)
+                              if row.get('telegram_user_id')}
+                    blocked = {str(row['telegram_user_id']) for row in db['Buyers']
+                               if row.get('telegram_user_id') and (row.get('dismissed') or row.get('ignored'))}
+                    linked = {}
+                    rejected = {}
+                    for dialog in dialogs:
+                        handle = (dialog.get('username') or '').casefold()
+                        if handle not in unresolved:
+                            continue
+                        telegram_id = str(dialog['telegram_user_id'])
+                        buyer = buyers.get(telegram_id)
+                        if (telegram_id in blocked or contacts.get(telegram_id, {}).get('classification') == 'excluded'
+                                or buyer and (buyer['excluded_from_import'] or buyer['approval_status'] != 'approved')):
+                            rejected[handle] = 'Buyer is excluded or awaiting approval'
+                            continue
+                        buyer = attach_contact(db, dialog)
+                        linked.setdefault(buyer['id'], handle)
+                    return linked, rejected
+
+                return repository.mutate(persist)
+
+            if any((dialog.get('username') or '').casefold() in unresolved for dialog in dialogs):
+                linked, rejected = await run_in_threadpool(link)
+                for buyer_id, handle in linked.items():
+                    selected.setdefault(buyer_id, handle)
+                resolved = set(linked.values())
+            else:
+                resolved, rejected = set(), {}
+            skipped = [{'handle': row['handle'],
+                        'reason': rejected.get(row['handle'], 'No matching private Telegram chat')}
+                       if row['handle'] in unresolved else row
+                       for row in skipped if row['handle'] not in resolved]
+        job = await run_in_threadpool(importer.start, list(selected), job_type='billing') if selected else None
         return {'job': job, 'buyers': selected, 'skipped': skipped}
 
     def review_job(key):
         job = repository.job(key)
-        if not job or job.get('job_type') != 'incremental':
+        if not job or job.get('job_type') not in ('incremental', 'billing'):
             raise ValueError('Billing sync batch not found.')
         if job.get('job_status') in ('running', 'pending'):
             raise ValueError('Wait for billing sync to finish before reviewing the batch.')

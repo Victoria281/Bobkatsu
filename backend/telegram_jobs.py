@@ -9,7 +9,7 @@ import portalocker
 
 from .domain import add, get, now, stable, uid
 
-KINDS = ('historical', 'incremental', 'reimport', 'range', 'recent')
+KINDS = ('historical', 'incremental', 'billing', 'reimport', 'range', 'recent')
 
 
 class ManualJobs:
@@ -128,6 +128,7 @@ class ManualJobs:
                 if not buyer_ids:
                     raise ValueError('Select at least one buyer')
                 buyer_ids = list(dict.fromkeys(buyer_ids))
+                recent_buyers = []
                 for key in buyer_ids:
                     if not get(self.repository.snapshot(),'Buyers',key).get('telegram_user_id'):
                         raise ValueError('Discover and select this buyer’s Telegram chat before importing')
@@ -136,12 +137,19 @@ class ManualJobs:
                         raise ValueError('Only approved, non-excluded buyers can be scanned')
                     if kind == 'incremental' and state['historical_import_status'] != 'imported':
                         raise ValueError('Incremental sync requires a completed historical import for every selected buyer')
+                    if kind == 'billing' and state['historical_import_status'] != 'imported':
+                        recent_buyers.append(key)
                     if kind == 'historical' and state['historical_import_status'] == 'imported':
                         raise ValueError('Buyer already imported. Use Sync Now or explicitly confirm a full reimport.')
                 job = {'id': uid(), 'buyer_ids': buyer_ids, 'job_type': kind, 'trigger_type': 'manual',
                        'start': start, 'end': end, 'incremental': kind == 'incremental', 'checkpoints': {}, 'boundaries': {},
                        'completed_buyers': [], 'failed_buyers': [], 'buyer_status': {key:'queued' for key in buyer_ids},
                        'buyer_stats': {}, 'processed_count': 0, 'success_count': 0, 'errors': [], 'created_at': now()}
+                if recent_buyers:
+                    preferences = self.repository.operational('import_preferences', 'config') or {}
+                    days = preferences.get('recent_message_reconciliation_days', 7)
+                    job.update(recent_buyer_ids=recent_buyers,
+                               recent_start=(datetime.now(timezone.utc).date() - timedelta(days=days)).isoformat())
             job.update(job_status='running', stage='Connecting to Telegram', error_summary=None, started_at=job.get('started_at') or now())
             # File lease remains held for the entire scan; protects against a second worker/process.
             lease = portalocker.Lock(str(self.repository.directory / 'telegram-scan.lock'), timeout=0)
@@ -215,7 +223,9 @@ class ManualJobs:
     def process_page(self, key, buyer, messages, progress, state):
         from .importer import ingest
         job = self.repository.job(key)
-        kind = job['job_type']
+        recent_start = job.get('recent_start') if buyer['id'] in job.get('recent_buyer_ids', []) else None
+        scan_start = recent_start or job['start']
+        kind = 'recent' if recent_start else job['job_type']
         checkpoint = max(m.id for m in messages)
         chunk_id = stable('chunk', key, buyer['id'], progress.get('cursor', 0), checkpoint)
         def save_progress(result):
@@ -245,7 +255,7 @@ class ManualJobs:
                 date = message.date.isoformat()
                 updated['earliest_message_scanned_at'] = min(updated.get('earliest_message_scanned_at') or date, date)
                 updated['latest_message_scanned_at'] = max(updated.get('latest_message_scanned_at') or date, date)
-                in_range = (not job['start'] or date[:10]>=job['start']) and (not job['end'] or date[:10]<=job['end'])
+                in_range = (not scan_start or date[:10]>=scan_start) and (not job['end'] or date[:10]<=job['end'])
                 if not message.out or not in_range:
                     continue
                 links = [e.url for e in (message.entities or []) if getattr(e,'url',None)]
@@ -347,7 +357,8 @@ class ManualJobs:
                     return
                 buyer = get(self.repository.snapshot(),'Buyers',buyer_id)
                 state = self.state(buyer_id)
-                self.scan_start=job.get('start')
+                first_billing_scan = buyer_id in job.get('recent_buyer_ids', [])
+                self.scan_start = job.get('recent_start') if first_billing_scan else job.get('start')
                 started = time.monotonic()
                 progress = job.get('buyer_stats',{}).get(buyer_id,{})
                 state['last_sync_attempt_at'] = now()
@@ -368,7 +379,8 @@ class ManualJobs:
                             entity = await client.get_entity(int(buyer['telegram_user_id']))
                         if not isinstance(entity,User) or getattr(entity,'bot',False) or getattr(entity,'is_self',False):
                             raise ValueError('Selected conversation is not a private buyer')
-                    cursor = job['checkpoints'].get(buyer_id, state['last_scanned_message_id'] if job['job_type']=='incremental' else 0)
+                    incremental = job['job_type'] in ('incremental', 'billing') and not first_billing_scan
+                    cursor = job['checkpoints'].get(buyer_id, state['last_scanned_message_id'] if incremental else 0)
                     progress.setdefault('previous_checkpoint',state['last_scanned_message_id'])
                     progress.setdefault('started_at',now())
                     boundary = job.get('boundaries',{}).get(buyer_id)

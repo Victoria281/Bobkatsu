@@ -280,11 +280,10 @@ def test_pasted_usernames_resolve_aliases_and_skip_ineligible_buyers():
     ]
     importer = SimpleNamespace(buyers=lambda: buyers)
     selected, skipped = resolve_sync_usernames(importer, '@RECENT_ONE, old_one\nshared second new_buyer missing')
-    assert selected == {'1': 'recent_one'}
+    assert selected == {'1': 'recent_one', '3': 'new_buyer'}
     assert {row['handle']: row['reason'] for row in skipped} == {
         'shared': 'Matches multiple buyers',
         'second': 'Buyer is excluded or awaiting approval',
-        'new_buyer': 'Complete historical import first',
         'missing': 'Buyer not found',
     }
 
@@ -343,3 +342,33 @@ def test_billing_review_saves_batch_edits_and_reassigns_undetected_order(tmp_pat
     assert result['102']['items'][0]['quantity'] == 3
     assert result['102']['items'][0]['cost'] == 18
     assert [row['name'] for row in result['101']['items']] == ['Missed item']
+
+
+def test_billing_sync_links_new_private_chat_and_scans_recent_bills(system):
+    from fastapi import FastAPI
+
+    from backend.domain import stable
+    from backend.sync_routes import create_router
+
+    repo, reader, importer = system
+    buyer_id = stable('telegram-buyer', 201)
+    recent = message(9002, BILL)
+    recent.date = datetime.now(timezone.utc)
+    importer.messages[buyer_id] = [message(9001, BILL), recent]
+    app = FastAPI()
+    app.include_router(create_router(repo, importer, reader, lambda: None))
+    with TestClient(app) as client:
+        response = client.post('/api/sync/usernames', json={'usernames': '@newbuyer @unknownbuyer'})
+        assert response.status_code == 200
+        result = response.json()
+        assert result['buyers'] == {buyer_id: 'newbuyer'}
+        assert result['skipped'] == [{'handle': 'unknownbuyer', 'reason': 'No matching private Telegram chat'}]
+        wait(importer, result['job'])
+        assert client.get('/api/sync/billing-review/' + result['job']['id']).status_code == 200
+
+    state = importer.state(buyer_id)
+    assert state['historical_import_status'] == 'not_imported'
+    assert state['last_scanned_message_id'] == 0
+    assert {row['id'] for row in repo.snapshot()['Source_Messages'] if row.get('buyer_id') == buyer_id} == {
+        stable(201, 9002),
+    }
