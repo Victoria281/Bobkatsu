@@ -1,6 +1,7 @@
 """Buyer-first packing, dated rosters and refund actions."""
 import os
 import re
+from collections import defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO
@@ -565,14 +566,28 @@ def complete_refunds(db, buyer_id, body):
 def register_actions(router, repo):
     @router.get('/mmu')
     def roster():
-        from .packing_workspace import workspace_key
+        from .packing_workspace import visible, workspace_key
 
         day = saturday()
-        db = repo.read_tables('MMU_Buyers', 'Buyers')
-        buyers = {row['id']: row for row in db['Buyers'] if not row.get('dismissed')}
-        return {'date': day, 'workspace_key': workspace_key(repo), 'entries': [{'id': row['id'], 'handle': row['input_name'],
-                'buyer_id': row.get('buyer_id'), 'name': buyers.get(row.get('buyer_id'), {}).get('display_name'),
-                'status': row.get('packing_stage', 'not_started')} for row in active_rows(db, day)]}
+        db = repo.read_tables('MMU_Buyers', 'Buyers', 'Discrepancies')
+        buyers = {row['id']: row for row in visible(db['Buyers'])}
+        missing = defaultdict(dict)
+        for report in visible(db['Discrepancies']):
+            if report.get('status') == 'open':
+                reference = (report.get('reference') or '').strip()
+                missing[report.get('buyer_id')].setdefault(reference.casefold(), reference)
+        entries = []
+        for row in active_rows(db, day):
+            buyer_id = row.get('buyer_id')
+            buyer = buyers.get(buyer_id, {})
+            references = missing.get(buyer_id)
+            entries.append({'id': row['id'], 'handle': row['input_name'],
+                            'buyer_id': buyer_id, 'name': buyer.get('display_name'),
+                            'status': row.get('packing_stage', 'not_started'),
+                            'tags': buyer.get('tags') or [],
+                            'missing_references': list(filter(None, references.values())) if references else [],
+                            'has_missing': bool(references)})
+        return {'date': day, 'workspace_key': workspace_key(repo), 'entries': entries}
 
     @router.post('/mmu')
     def add_to_roster(body: RosterText):

@@ -717,13 +717,19 @@ test('MMU opens buyer checklists on demand and syncs four locally saved ticks',a
  });
  expect(update.ok()).toBe(true);
  const report=await page.request.put('/api/packing-workspace/buyers/106/missing-report',{
-  headers,data:{id:crypto.randomUUID(),lines:['Charm','Pin','Print'].map(name=>({
+  headers,data:{id:crypto.randomUUID(),reference:'#vininstocks',lines:['Charm','Pin','Print'].map(name=>({
    id:crypto.randomUUID(),name,quantity:1,status:'to_pack',
   }))},
  });
  expect(report.ok()).toBe(true);
  await page.getByRole('button',{name:'MMU',exact:true}).last().click();
  await expect(page).toHaveURL(/\/mmu$/);
+ const tags=buyer.getByText('Missing #vininstocks',{exact:true});
+ await expect(tags).toBeAttached();
+ await expect(tags).toBeHidden();
+ await page.setViewportSize({width:1200,height:844});
+ await expect(tags).toBeVisible();
+ await page.setViewportSize({width:390,height:844});
  await buyer.locator('summary').click();
  await expect(buyer.getByRole('link',{name:/Open spreadsheet for Acrylic stand/})).toHaveAttribute('href',sheet);
  await expect(buyer.getByRole('link',{name:/Open spreadsheet for Charm/})).toHaveCount(0);
@@ -754,6 +760,7 @@ test('MMU opens buyer checklists on demand and syncs four locally saved ticks',a
  await expect(buyer.locator('li.packed').filter({hasText:/Charm|Pin|Print|Acrylic stand/})).toHaveCount(4);
  await queue.getByRole('button',{name:'Retry sync'}).click();
  await expect(page.getByText('Packing checklist saved.')).toBeVisible();
+ await expect(buyer).toHaveClass(/is-packed/);
  await page.reload();
  await buyer.locator('summary').click();
  await expect(buyer.locator('li.packed').filter({hasText:/Charm|Pin|Print|Acrylic stand/})).toHaveCount(4);

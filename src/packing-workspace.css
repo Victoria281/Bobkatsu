@@ -199,3 +199,10 @@ body{margin:0;background:#171212}
 .pw-mmu-items .pw-link{display:inline-flex;align-items:center;gap:4px;flex:none;font-size:12px}
 .pw-mmu-items li.packed label>span{text-decoration:line-through;color:#beaaa6;opacity:.8}
 @media(max-width:500px){.pw-mmu-items .pw-link>span{display:none}}
+.pw-mmu-buyer-meta{display:grid;min-width:0;flex:1;overflow-wrap:anywhere}
+.pw-mmu-buyer>summary::after{margin-left:0}
+.pw-mmu-buyer-tags{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.pw-mmu-buyer.is-packed,.pw-mmu-buyer.is-packed[open]{border-color:#48735f}
+.pw-mmu-buyer.is-packed>summary{background:#273a31}
+.pw-mmu-buyer.is-packed>summary .pw-mmu-buyer-status{color:#b7ead0;font-weight:700}
+@media(max-width:700px){.pw-mmu-buyer-tags{display:none}}

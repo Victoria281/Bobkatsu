@@ -30,13 +30,15 @@ export function WorkspaceModal({title,onClose,children}:{title:string;onClose:()
  </dialog>;
 }
 
-type Roster={date:string;workspace_key:string;entries:{id:string;handle:string;buyer_id:string|null;name:string|null;status:PackingStage}[]};
+type RosterEntry={id:string;handle:string;buyer_id:string|null;name:string|null;status:PackingStage;
+ tags:string[];missing_references:string[];has_missing:boolean};
+type Roster={date:string;workspace_key:string;entries:RosterEntry[]};
 type MmuItem={id:string;line_id?:string;revision:number;label:string;name:string;quantity:number;packed:boolean;spreadsheet_url:string};
 type MmuTick=Pick<MmuItem,'id'|'line_id'|'revision'|'quantity'|'packed'>&{buyer_id:string};
 const mmuItemKey=(buyerId:string,item:Pick<MmuItem,'id'|'line_id'>)=>JSON.stringify([buyerId,item.id,item.line_id]);
 
 function MmuBuyer({entry,items,pending,load,onOpen,onTick}:{
- entry:Roster['entries'][number];items:MmuItem[]|undefined;pending:Map<string,MmuTick>;
+ entry:RosterEntry;items:MmuItem[]|undefined;pending:Map<string,MmuTick>;
  load:()=>Promise<void>;onOpen:()=>void;onTick:(item:MmuItem,packed:boolean)=>void;
 }){
  const [loading,setLoading]=useState(false),[error,setError]=useState('');
@@ -45,11 +47,19 @@ function MmuBuyer({entry,items,pending,load,onOpen,onTick}:{
   setLoading(true);setError('');
   try{await load()}catch(reason){setError(errors(reason))}finally{setLoading(false)}
  };
- return <details className="pw-refund-row pw-mmu-buyer" onToggle={event=>{
+ const tagLine=[...new Set([...(entry.has_missing?['Missing',...entry.missing_references]:[]),...entry.tags])].join(' ');
+ const allChecked=!!items?.length&&items.every(item=>pending.get(mmuItemKey(entry.buyer_id!,item))?.packed??item.packed);
+ const packed=entry.status==='packed'||allChecked;
+ return <details className={'pw-refund-row pw-mmu-buyer'+(packed?' is-packed':'')} onToggle={event=>{
   if(event.currentTarget.open&&entry.buyer_id&&!items)void fetchItems();
  }}>
-  <summary><strong>{entry.name||entry.handle}</strong><small>{entry.name?entry.handle+' · ':''}
-   {entry.buyer_id?packingStages[entry.status]:'Buyer not matched'}</small></summary>
+  <summary>
+   <span className="pw-mmu-buyer-meta">
+    <span><strong>{entry.name||entry.handle}</strong> {entry.name&&<small>{entry.handle}</small>}</span>
+    {tagLine&&<small className="pw-mmu-buyer-tags" title={tagLine}>{tagLine}</small>}
+   </span>
+   <small className="pw-mmu-buyer-status">{entry.buyer_id?(packed?'Packed':packingStages[entry.status]):'Buyer not matched'}</small>
+  </summary>
   {entry.buyer_id&&<>
    <div className="pw-mmu-buyer-actions"><button className="pw-button" onClick={onOpen}>Enter buyer</button></div>
    {loading&&<p className="pw-state" role="status">Loading items…</p>}
